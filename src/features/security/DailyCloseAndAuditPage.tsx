@@ -2,9 +2,8 @@ import * as React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  Clock,
+  KeyRound,
   Lock,
-  Plus,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
@@ -13,7 +12,7 @@ import { canRolePerform, findReceiptGaps } from '@/lib/domain';
 import { formatCurrency, getTodayISO } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input, Select } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog } from '@/components/ui/dialog';
@@ -25,14 +24,13 @@ export function DailyCloseAndAuditPage() {
     orders,
     dailyLocks,
     users,
-    onCallSchedules,
     auditLogs,
     settings,
     currentUser,
     openShift,
     closeShift,
     lockDay,
-    upsertOnCallSchedule,
+    resetStaffPassword,
     resetDemoData,
   } = usePosStore();
 
@@ -41,29 +39,21 @@ export function DailyCloseAndAuditPage() {
   const isTodayLocked = Boolean(dailyLocks[today]);
   const canLock = currentUser ? canRolePerform(currentUser.role, 'day:lock') : false;
   const canAudit = currentUser ? canRolePerform(currentUser.role, 'audit:view') : false;
+  const canManageSettings = currentUser ? canRolePerform(currentUser.role, 'settings:manage') : false;
 
-  // Modals
   const [showShiftModal, setShowShiftModal] = React.useState(false);
   const [showLockModal, setShowLockModal] = React.useState(false);
-  const [showScheduleModal, setShowScheduleModal] = React.useState(false);
+  const [showResetModal, setShowResetModal] = React.useState(false);
 
   const [openingFloat, setOpeningFloat] = React.useState(5000);
   const [actualCash, setActualCash] = React.useState(openShiftObj?.expectedCash ?? 5000);
   const [bankDeposit, setBankDeposit] = React.useState(0);
   const [lockNotes, setLockNotes] = React.useState('');
-
-  // On-call schedule form
-  const onCallUsers = users.filter((u) => u.role === 'on_call');
-  const [schedUserId, setSchedUserId] = React.useState(onCallUsers[0]?.id ?? 'u_oc1');
-  const [schedDate, setSchedDate] = React.useState(today);
-  const [schedStart, setSchedStart] = React.useState('08:00');
-  const [schedEnd, setSchedEnd] = React.useState('18:00');
-
-  const [notice, setNotice] = React.useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
-  );
+  const [newStaffPass, setNewStaffPass] = React.useState('');
+  const [notice, setNotice] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const receiptGaps = findReceiptGaps(orders);
+  const staffAccount = users.find((u) => u.role === 'staff_manager');
 
   const handleOpenShift = (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,30 +92,31 @@ export function DailyCloseAndAuditPage() {
     }
   };
 
-  const handleSaveSchedule = (e: React.FormEvent) => {
+  const handleResetStaffPass = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = upsertOnCallSchedule({
-      userId: schedUserId,
-      date: schedDate,
-      startTime: schedStart,
-      endTime: schedEnd,
-      active: true,
-    });
+    const res = resetStaffPassword(newStaffPass);
     setNotice(
       res.ok
-        ? { type: 'success', text: 'On-Call Staff shift schedule saved.' }
-        : { type: 'error', text: res.error ?? 'Could not save schedule' }
+        ? { type: 'success', text: 'Staff Manager password updated.' }
+        : { type: 'error', text: res.error ?? 'Could not update password' }
     );
-    if (res.ok) setShowScheduleModal(false);
+    if (res.ok) {
+      setNewStaffPass('');
+      setShowResetModal(false);
+    }
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[22px] font-semibold tracking-tight">Daily Close &amp; Audit</h1>
+          <h1 className="text-[22px] font-semibold tracking-tight">
+            {canAudit ? 'Daily Close, Credentials & Audit' : 'Shift Cash Reconciliation'}
+          </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Reconcile cash drawer shifts, lock daily records, schedule on-call staff PINs, and inspect the audit trail.
+            {canAudit
+              ? 'Reconcile cash shifts, lock daily records, manage Staff Manager credentials, and inspect the audit trail.'
+              : 'Open or close your POS shift and record actual counted cash drawer totals.'}
           </p>
         </div>
       </div>
@@ -141,28 +132,29 @@ export function DailyCloseAndAuditPage() {
         </Alert>
       )}
 
-      {/* Sequential Receipt Integrity Check */}
-      {receiptGaps.length > 0 ? (
-        <Alert variant="destructive">
-          <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" />
-          <div>
-            <strong>Sequential Receipt Gap Alert!</strong> Missing receipt number(s):{' '}
-            {receiptGaps.map((n) => `#${n}`).join(', ')}.
-          </div>
-        </Alert>
-      ) : (
-        <Alert variant="success">
-          <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
-          <div>
-            <strong>Sequential Receipt Integrity Verified:</strong> Zero skipped or missing receipt
-            numbers across {orders.length} receipts.
-          </div>
-        </Alert>
+      {canAudit && (
+        receiptGaps.length > 0 ? (
+          <Alert variant="destructive">
+            <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" />
+            <div>
+              <strong>Sequential Receipt Gap Alert!</strong> Missing receipt number(s):{' '}
+              {receiptGaps.map((n) => `#${n}`).join(', ')}.
+            </div>
+          </Alert>
+        ) : (
+          <Alert variant="success">
+            <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+            <div>
+              <strong>Sequential Receipt Integrity Verified:</strong> Zero skipped receipt numbers across{' '}
+              {orders.length} receipts.
+            </div>
+          </Alert>
+        )
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Cash Drawer & Shift Summary */}
-        <Card className="lg:col-span-6">
+        {/* Cash Shift Card */}
+        <Card className={canLock ? 'lg:col-span-6' : 'lg:col-span-12'}>
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -200,101 +192,86 @@ export function DailyCloseAndAuditPage() {
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-                No active shift open right now. Click Open Shift to start cash drawer tracking.
+                No active shift open. Click Open Shift to begin cash tracking.
               </div>
             )}
           </CardContent>
         </Card>
 
-        {/* Owner Lock Day */}
-        <Card className="lg:col-span-6">
+        {/* Owner Daily Lock */}
+        {canLock && (
+          <Card className="lg:col-span-6">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Lock className="h-4 w-4 text-primary" />
+                    Owner Daily Lock ({today})
+                  </CardTitle>
+                  <CardDescription>
+                    Locked days cannot be silently edited. Fixes require an Owner Void/Refund.
+                  </CardDescription>
+                </div>
+                {!isTodayLocked && (
+                  <Button size="sm" variant="destructive" onClick={() => setShowLockModal(true)}>
+                    <Lock className="h-3.5 w-3.5" />
+                    Lock Day
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {isTodayLocked && (
+                <Alert variant="info">
+                  <Lock className="h-4 w-4 mt-0.5 shrink-0" />
+                  <div>
+                    Today ({today}) was locked by <strong>{dailyLocks[today].lockedBy}</strong>.
+                  </div>
+                </Alert>
+              )}
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-muted-foreground">Locked History</div>
+                {Object.values(dailyLocks).map((lk) => (
+                  <div
+                    key={lk.date}
+                    className="flex items-center justify-between text-xs rounded-lg border border-border px-3 py-2"
+                  >
+                    <span>
+                      <strong>{lk.date}</strong> · Locked by {lk.lockedBy}
+                    </span>
+                    <span className="font-semibold">
+                      Gross {formatCurrency(lk.grossSales, settings.currencySymbol)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
+      {/* Owner Staff Access & Credential Control */}
+      {canManageSettings && staffAccount && (
+        <Card>
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-primary" />
-                  Owner Daily Lock ({today})
+                  <KeyRound className="h-4 w-4 text-primary" />
+                  Staff Manager Account Control (2-Account System)
                 </CardTitle>
                 <CardDescription>
-                  Locked days cannot be silently edited. Fixes require an Owner Void/Refund.
+                  Account: <strong>{staffAccount.name}</strong> ({staffAccount.username}) · Status:{' '}
+                  {staffAccount.active ? 'Active' : 'Disabled'}
                 </CardDescription>
               </div>
-              {!isTodayLocked && (
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={!canLock}
-                  onClick={() => setShowLockModal(true)}
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  Lock Day
-                </Button>
-              )}
+              <Button size="sm" variant="outline" onClick={() => setShowResetModal(true)}>
+                Reset Staff Password
+              </Button>
             </div>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {isTodayLocked && (
-              <Alert variant="info">
-                <Lock className="h-4 w-4 mt-0.5 shrink-0" />
-                <div>
-                  Today ({today}) was locked by <strong>{dailyLocks[today].lockedBy}</strong> at{' '}
-                  {new Date(dailyLocks[today].lockedAt).toLocaleTimeString()}.
-                </div>
-              </Alert>
-            )}
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-muted-foreground">Locked History</div>
-              {Object.values(dailyLocks).map((lk) => (
-                <div
-                  key={lk.date}
-                  className="flex items-center justify-between text-xs rounded-lg border border-border px-3 py-2"
-                >
-                  <span>
-                    <strong>{lk.date}</strong> · Locked by {lk.lockedBy}
-                  </span>
-                  <span className="font-semibold">
-                    Gross {formatCurrency(lk.grossSales, settings.currencySymbol)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </CardContent>
         </Card>
-      </div>
-
-      {/* On-Call Staff Shift Scheduler */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Clock className="h-4 w-4 text-primary" />
-                On-Call Staff Temporary PIN Schedules
-              </CardTitle>
-              <CardDescription>
-                On-Call Staff PINs automatically expire outside their scheduled shift window.
-              </CardDescription>
-            </div>
-            <Button size="sm" onClick={() => setShowScheduleModal(true)}>
-              <Plus className="h-4 w-4" />
-              Add Shift Schedule
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-wrap gap-2">
-            {onCallSchedules.map((sc) => {
-              const u = users.find((x) => x.id === sc.userId);
-              return (
-                <Badge key={sc.id} variant={sc.date === today ? 'success' : 'secondary'}>
-                  {u?.name}: {sc.date} ({sc.startTime}–{sc.endTime})
-                </Badge>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
+      )}
 
       {/* Immutable Audit Log */}
       {canAudit && (
@@ -302,18 +279,15 @@ export function DailyCloseAndAuditPage() {
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <div>
-                <CardTitle className="text-base">Immutable Audit History Log</CardTitle>
-                <CardDescription>
-                  Every PIN login, sale, count override, payment verification, and daily lock is
-                  permanently logged.
-                </CardDescription>
+                <CardTitle className="text-base">Immutable Audit Trail</CardTitle>
+                <CardDescription>Every login, sale, stock approval, notice, and lock is recorded.</CardDescription>
               </div>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  if (window.confirm('Reset all local/Redis demo data back to initial seed?')) {
-                    void resetDemoData();
+                  if (window.confirm('Reset all local demo data back to initial v4.0 seed?')) {
+                    resetDemoData();
                   }
                 }}
               >
@@ -355,16 +329,11 @@ export function DailyCloseAndAuditPage() {
         </Card>
       )}
 
-      {/* Modal: Open or Close Shift */}
+      {/* Modal: Open/Close Shift */}
       <Dialog
         open={showShiftModal}
         onOpenChange={setShowShiftModal}
         title={openShiftObj ? 'Close Active Shift' : 'Open New Shift'}
-        description={
-          openShiftObj
-            ? 'Enter actual counted cash in drawer and any bank deposit logged.'
-            : 'Enter the opening cash float for today.'
-        }
       >
         {openShiftObj ? (
           <form onSubmit={handleCloseShift} className="space-y-3">
@@ -376,45 +345,25 @@ export function DailyCloseAndAuditPage() {
             </div>
             <div>
               <label className="text-xs font-medium block mb-1">Actual Cash Counted</label>
-              <Input
-                type="number"
-                value={actualCash}
-                onChange={(e) => setActualCash(Number(e.target.value) || 0)}
-                required
-              />
+              <Input type="number" value={actualCash} onChange={(e) => setActualCash(Number(e.target.value) || 0)} required />
             </div>
             <div>
               <label className="text-xs font-medium block mb-1">Bank Deposit Logged</label>
-              <Input
-                type="number"
-                value={bankDeposit}
-                onChange={(e) => setBankDeposit(Number(e.target.value) || 0)}
-              />
+              <Input type="number" value={bankDeposit} onChange={(e) => setBankDeposit(Number(e.target.value) || 0)} />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setShowShiftModal(false)}>
-                Cancel
-              </Button>
+              <Button type="button" variant="outline" onClick={() => setShowShiftModal(false)}>Cancel</Button>
               <Button type="submit">Confirm Close Shift</Button>
             </div>
           </form>
         ) : (
           <form onSubmit={handleOpenShift} className="space-y-3">
             <div>
-              <label className="text-xs font-medium block mb-1">
-                Opening Cash Float ({settings.currencySymbol})
-              </label>
-              <Input
-                type="number"
-                value={openingFloat}
-                onChange={(e) => setOpeningFloat(Number(e.target.value) || 0)}
-                required
-              />
+              <label className="text-xs font-medium block mb-1">Opening Cash Float ({settings.currencySymbol})</label>
+              <Input type="number" value={openingFloat} onChange={(e) => setOpeningFloat(Number(e.target.value) || 0)} required />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setShowShiftModal(false)}>
-                Cancel
-              </Button>
+              <Button type="button" variant="outline" onClick={() => setShowShiftModal(false)}>Cancel</Button>
               <Button type="submit">Open Shift</Button>
             </div>
           </form>
@@ -422,70 +371,35 @@ export function DailyCloseAndAuditPage() {
       </Dialog>
 
       {/* Modal: Lock Day */}
-      <Dialog
-        open={showLockModal}
-        onOpenChange={setShowLockModal}
-        title={`Lock Daily Records (${today})`}
-        description="Once locked, no new sales or silent edits can be made for this date."
-      >
+      <Dialog open={showLockModal} onOpenChange={setShowLockModal} title={`Lock Daily Records (${today})`}>
         <form onSubmit={handleLockDay} className="space-y-3">
           <div>
             <label className="text-xs font-medium block mb-1">Closing Notes (Optional)</label>
-            <Input
-              placeholder="e.g., Cash drawer balanced; all truck empties verified."
-              value={lockNotes}
-              onChange={(e) => setLockNotes(e.target.value)}
-            />
+            <Input value={lockNotes} onChange={(e) => setLockNotes(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setShowLockModal(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="destructive">
-              <Lock className="h-3.5 w-3.5" />
-              Confirm Lock Day
-            </Button>
+            <Button type="button" variant="outline" onClick={() => setShowLockModal(false)}>Cancel</Button>
+            <Button type="submit" variant="destructive">Confirm Lock Day</Button>
           </div>
         </form>
       </Dialog>
 
-      {/* Modal: Schedule On-Call Shift */}
-      <Dialog
-        open={showScheduleModal}
-        onOpenChange={setShowScheduleModal}
-        title="Schedule On-Call Staff Shift"
-        description="Temporary PIN access is only permitted within the scheduled hours."
-      >
-        <form onSubmit={handleSaveSchedule} className="space-y-3">
+      {/* Modal: Reset Staff Manager Password */}
+      <Dialog open={showResetModal} onOpenChange={setShowResetModal} title="Reset Staff Manager Password">
+        <form onSubmit={handleResetStaffPass} className="space-y-3">
           <div>
-            <label className="text-xs font-medium block mb-1">On-Call Staff Member</label>
-            <Select value={schedUserId} onChange={(e) => setSchedUserId(e.target.value)}>
-              {onCallUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} (PIN {u.pin})
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">Shift Date</label>
-            <Input type="date" value={schedDate} onChange={(e) => setSchedDate(e.target.value)} required />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-medium block mb-1">Start Time</label>
-              <Input type="time" value={schedStart} onChange={(e) => setSchedStart(e.target.value)} required />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">End Time</label>
-              <Input type="time" value={schedEnd} onChange={(e) => setSchedEnd(e.target.value)} required />
-            </div>
+            <label className="text-xs font-medium block mb-1">New Password (min 6 chars)</label>
+            <Input
+              type="password"
+              value={newStaffPass}
+              onChange={(e) => setNewStaffPass(e.target.value)}
+              minLength={6}
+              required
+            />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setShowScheduleModal(false)}>
-              Cancel
-            </Button>
-            <Button type="submit">Save Schedule</Button>
+            <Button type="button" variant="outline" onClick={() => setShowResetModal(false)}>Cancel</Button>
+            <Button type="submit">Update Password</Button>
           </div>
         </form>
       </Dialog>

@@ -30,9 +30,9 @@ export function ForecastPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[22px] font-semibold tracking-tight">Sales Forecast</h1>
+          <h1 className="text-[22px] font-semibold tracking-tight">Sales Forecast (Estimates)</h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Predict tomorrow and 14-day cylinder demand from sales history and scheduled B2B hospital deliveries.
+            Estimated next-day and 14-day cylinder demand based on historical sales and scheduled B2B hospital deliveries.
           </p>
         </div>
       </div>

@@ -1,14 +1,11 @@
 {
   "name": "fi-marketing-pos",
   "private": true,
-  "version": "1.0.0",
-  "description": "Desktop POS & Delivery Management System for Industrial & Medical Gas Retailing",
-  "main": "dist-electron/main.js",
+  "version": "4.0.0",
+  "description": "F.I. Marketing Gas Retailing POS, Sales Monitoring & Real-Time Delivery Tracking System",
   "scripts": {
     "dev": "vite",
-    "dev:electron": "VITE_ELECTRON=1 vite",
     "build": "tsc --noEmit && vite build",
-    "build:electron": "tsc --noEmit && VITE_ELECTRON=1 vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -16,19 +13,19 @@
   "dependencies": {
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "ioredis": "^5.6.0",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.475.0",
     "recharts": "^2.15.1",
     "tailwind-merge": "^3.0.1",
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@types/leaflet": "^1.9.16",
     "@types/node": "^22.13.4",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
-    "electron": "^34.2.0",
     "postcss": "^8.5.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -36,8 +33,6 @@
     "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.7.3",
     "vite": "^6.1.1",
-    "vite-plugin-electron": "^0.29.0",
-    "vite-plugin-electron-renderer": "^0.14.6",
     "vitest": "^3.0.6"
   }
 }

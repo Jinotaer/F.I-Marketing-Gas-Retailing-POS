@@ -2,27 +2,30 @@ import type {
   Customer,
   DailyExpense,
   DeliveryTrip,
-  OnCallSchedule,
+  GpsLocation,
   Order,
   OrderItem,
   PaymentRecord,
   Product,
   Role,
-  User,
 } from '@/types/pos';
 import { addDaysISO, getTodayISO } from './utils';
 
 export type PermissionAction =
   | 'pos:create_order'
   | 'pos:void_refund'
-  | 'pos:edit_prices'
+  | 'products:manage'
   | 'spaces:view'
-  | 'spaces:update_counts'
+  | 'spaces:approve_adjustments'
+  | 'spaces:request_adjustment'
   | 'spaces:log_refill_batch'
   | 'delivery:view'
-  | 'delivery:load_truck'
-  | 'delivery:record_stop'
+  | 'delivery:dispatch'
+  | 'delivery:record_counts'
   | 'delivery:reconcile'
+  | 'gps:view_map'
+  | 'calls:manage'
+  | 'notifications:send_staff'
   | 'b2b:view'
   | 'b2b:manage_terms'
   | 'payments:verify'
@@ -32,20 +35,23 @@ export type PermissionAction =
   | 'reports:export'
   | 'forecast:view'
   | 'audit:view'
-  | 'users:manage_oncall';
+  | 'settings:manage';
 
 const ROLE_PERMISSIONS: Record<Role, PermissionAction[]> = {
   owner: [
     'pos:create_order',
     'pos:void_refund',
-    'pos:edit_prices',
+    'products:manage',
     'spaces:view',
-    'spaces:update_counts',
+    'spaces:approve_adjustments',
     'spaces:log_refill_batch',
     'delivery:view',
-    'delivery:load_truck',
-    'delivery:record_stop',
+    'delivery:dispatch',
+    'delivery:record_counts',
     'delivery:reconcile',
+    'gps:view_map',
+    'calls:manage',
+    'notifications:send_staff',
     'b2b:view',
     'b2b:manage_terms',
     'payments:verify',
@@ -55,38 +61,18 @@ const ROLE_PERMISSIONS: Record<Role, PermissionAction[]> = {
     'reports:export',
     'forecast:view',
     'audit:view',
-    'users:manage_oncall',
+    'settings:manage',
   ],
-  manager: [
+  staff_manager: [
     'pos:create_order',
     'spaces:view',
-    'spaces:update_counts',
-    'spaces:log_refill_batch',
+    'spaces:request_adjustment',
     'delivery:view',
-    'delivery:load_truck',
-    'delivery:record_stop',
-    'delivery:reconcile',
+    'delivery:record_counts',
+    'calls:manage',
     'b2b:view',
-    'payments:verify',
     'shift:open_close',
-    'users:manage_oncall',
   ],
-  assistant: [
-    'pos:create_order',
-    'spaces:view',
-    'spaces:update_counts',
-    'delivery:view',
-    'delivery:load_truck',
-    'b2b:view',
-  ],
-  on_call: [
-    'pos:create_order',
-    'spaces:view',
-    'spaces:update_counts',
-    'delivery:view',
-    'delivery:load_truck',
-  ],
-  driver: ['delivery:view', 'delivery:record_stop'],
 };
 
 export function canRolePerform(role: Role, action: PermissionAction): boolean {
@@ -94,47 +80,39 @@ export function canRolePerform(role: Role, action: PermissionAction): boolean {
 }
 
 export function getRoleLabel(role: Role): string {
-  switch (role) {
-    case 'owner':
-      return 'Owner';
-    case 'manager':
-      return 'Staff Manager';
-    case 'assistant':
-      return 'Staff Assistant';
-    case 'on_call':
-      return 'On-Call Staff';
-    case 'driver':
-      return 'Delivery Driver';
-  }
+  return role === 'owner' ? 'Owner (Web Admin)' : 'Staff Manager (POS)';
 }
 
-export function isOnCallAllowedNow(
-  user: User,
-  schedules: OnCallSchedule[],
-  now = new Date()
-): { allowed: boolean; reason?: string; activeSchedule?: OnCallSchedule } {
-  if (user.role !== 'on_call') return { allowed: true };
-  if (!user.active) return { allowed: false, reason: 'Account is deactivated.' };
+export type GpsFreshness = 'online' | 'stale' | 'offline';
 
-  const today = getTodayISO(now);
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-  const matching = schedules.find((s) => {
-    if (!s.active || s.userId !== user.id || s.date !== today) return false;
-    const [sh, sm] = s.startTime.split(':').map(Number);
-    const [eh, em] = s.endTime.split(':').map(Number);
-    const startMin = sh * 60 + sm;
-    const endMin = eh * 60 + em;
-    return currentMinutes >= startMin && currentMinutes <= endMin;
-  });
-
-  if (!matching) {
+export function getGpsStatus(
+  latest: GpsLocation | undefined,
+  nowMs = Date.now()
+): { status: GpsFreshness; minutesAgo: number | null; label: string } {
+  if (!latest) {
+    return { status: 'offline', minutesAgo: null, label: 'Offline (No GPS Signal)' };
+  }
+  const diffMin = Math.max(0, Math.round((nowMs - new Date(latest.timestamp).getTime()) / 60000));
+  if (diffMin <= 5) {
     return {
-      allowed: false,
-      reason: 'Temporary PIN expired or outside scheduled shift hours.',
+      status: 'online',
+      minutesAgo: diffMin,
+      label: diffMin === 0 ? 'Online · Just now' : `Online · ${diffMin}m ago`,
     };
   }
-  return { allowed: true, activeSchedule: matching };
+  if (diffMin <= 30) {
+    return { status: 'stale', minutesAgo: diffMin, label: `Stale · ${diffMin}m ago` };
+  }
+  return { status: 'offline', minutesAgo: diffMin, label: `Offline · Last seen ${diffMin}m ago` };
+}
+
+export function isProductReferencedInOrders(productId: string, orders: Order[]): boolean {
+  return orders.some((o) => o.items.some((i) => i.productId === productId));
+}
+
+export function hasOrderSubmissionId(clientSubmissionId: string | undefined, orders: Order[]): boolean {
+  if (!clientSubmissionId) return false;
+  return orders.some((o) => o.clientSubmissionId === clientSubmissionId);
 }
 
 export interface SpaceDiagnostics {
@@ -239,7 +217,7 @@ export interface TripProductReconciliation {
   deliveredFull: number;
   expectedFullLeft: number;
   actualFullReturned: number;
-  fullVariance: number; // actual - expected (<0 shortage, >0 overage)
+  fullVariance: number;
   pickedUpEmpty: number;
   actualEmptyReturned: number;
   emptyVariance: number;
@@ -339,7 +317,7 @@ export function computeFinancialSummary(
 
   const expensesByCategory: FinancialSummary['expensesByCategory'] = {
     refill_cost: 0,
-    wages_on_call: 0,
+    wages: 0,
     truck_fuel: 0,
     truck_repairs: 0,
     other: 0,
@@ -348,7 +326,7 @@ export function computeFinancialSummary(
     expensesByCategory[exp.category] += exp.amount;
   }
   const operatingExpenses =
-    expensesByCategory.wages_on_call +
+    expensesByCategory.wages +
     expensesByCategory.truck_fuel +
     expensesByCategory.truck_repairs +
     expensesByCategory.other +
@@ -418,7 +396,6 @@ export function generateSalesForecast(
 } {
   const completed = orders.filter((o) => o.status === 'completed');
 
-  // Group historical sales by day-of-week (0..6)
   const dowTotals: Record<number, { rev: number; units: number; days: Set<string> }> = {};
   for (let d = 0; d < 7; d++) {
     dowTotals[d] = { rev: 0, units: 0, days: new Set() };
@@ -446,7 +423,6 @@ export function generateSalesForecast(
   const overallAvgUnits =
     completed.reduce((s, o) => s + o.totalItemsSold, 0) / totalObservedDays || 15;
 
-  // Weekly scheduled B2B units distributed across Mon/Wed/Fri
   const weeklyScheduledUnits = customers.reduce((sum, c) => {
     if (!c.scheduledWeeklyOrder) return sum;
     return sum + Object.values(c.scheduledWeeklyOrder).reduce((a, b) => a + b, 0);
@@ -480,7 +456,7 @@ export function generateSalesForecast(
   const next7DaysUnits = next7.reduce((s, d) => s + d.expectedUnits, 0);
 
   const refillRecommendations: RefillRecommendation[] = products
-    .filter((p) => p.trackCylinderSpace && p.maxFullCapacity > 0)
+    .filter((p) => p.status === 'active' && p.trackCylinderSpace && p.maxFullCapacity > 0)
     .map((p) => {
       const avgDaily = (productDailyTotals[p.id] ?? 0) / totalObservedDays;
       const scheduledWeekly = customers.reduce(

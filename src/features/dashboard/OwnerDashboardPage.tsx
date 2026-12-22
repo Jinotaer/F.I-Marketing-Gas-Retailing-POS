@@ -29,12 +29,14 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-type PeriodKey = 'yesterday' | 'last_week' | 'last_month' | 'all_time';
+type PeriodKey = 'today' | 'yesterday' | 'last_week' | 'last_month' | 'ytd' | 'custom' | 'all_time';
 type ChartGranularity = 'daily' | 'weekly';
 
 export function OwnerDashboardPage() {
   const { orders, payments, expenses, products, settings, addExpense } = usePosStore();
   const [period, setPeriod] = React.useState<PeriodKey>('last_month');
+  const [customStart, setCustomStart] = React.useState(() => addDaysISO(getTodayISO(), -14));
+  const [customEnd, setCustomEnd] = React.useState(() => getTodayISO());
   const [granularity, setGranularity] = React.useState<ChartGranularity>('daily');
   const [orderSearch, setOrderSearch] = React.useState('');
 
@@ -49,6 +51,8 @@ export function OwnerDashboardPage() {
 
   const dateRange = React.useMemo(() => {
     switch (period) {
+      case 'today':
+        return { start: today, end: today, label: formatShortDate(today) };
       case 'yesterday':
         return { start: yesterday, end: yesterday, label: formatShortDate(yesterday) };
       case 'last_week':
@@ -63,10 +67,20 @@ export function OwnerDashboardPage() {
           end: today,
           label: `${formatShortDate(addDaysISO(today, -30))} to ${formatShortDate(today)}`,
         };
+      case 'ytd': {
+        const ytdStart = `${today.slice(0, 4)}-01-01`;
+        return { start: ytdStart, end: today, label: `YTD (${today.slice(0, 4)})` };
+      }
+      case 'custom':
+        return {
+          start: customStart,
+          end: customEnd,
+          label: `${formatShortDate(customStart)} to ${formatShortDate(customEnd)}`,
+        };
       case 'all_time':
         return { start: undefined, end: undefined, label: 'All-Time Records' };
     }
-  }, [period, today, yesterday]);
+  }, [period, today, yesterday, customStart, customEnd]);
 
   const activeSummary = React.useMemo(
     () => computeFinancialSummary(orders, payments, expenses, dateRange.start, dateRange.end),
@@ -236,9 +250,12 @@ export function OwnerDashboardPage() {
           <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
             {(
               [
+                ['today', 'Today'],
                 ['yesterday', 'Yesterday'],
                 ['last_week', '7d'],
                 ['last_month', '30d'],
+                ['ytd', 'YTD'],
+                ['custom', 'Custom'],
                 ['all_time', 'All-Time'],
               ] as Array<[PeriodKey, string]>
             ).map(([key, label]) => (
@@ -257,10 +274,30 @@ export function OwnerDashboardPage() {
             ))}
           </div>
 
-          <div className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 h-9 text-xs text-muted-foreground">
-            <Calendar className="h-3.5 w-3.5" />
-            <span>{dateRange.label}</span>
-          </div>
+          {period === 'custom' ? (
+            <div className="inline-flex items-center gap-1.5">
+              <Input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                className="h-8 w-36 text-xs"
+                aria-label="Start date"
+              />
+              <span className="text-xs text-muted-foreground">to</span>
+              <Input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="h-8 w-36 text-xs"
+                aria-label="End date"
+              />
+            </div>
+          ) : (
+            <div className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 h-9 text-xs text-muted-foreground">
+              <Calendar className="h-3.5 w-3.5" />
+              <span>{dateRange.label}</span>
+            </div>
+          )}
 
           <Button variant="outline" size="sm" onClick={() => window.print()}>
             <Printer className="h-3.5 w-3.5" />
@@ -682,7 +719,7 @@ export function OwnerDashboardPage() {
             >
               <option value="truck_fuel">Truck Fuel</option>
               <option value="truck_repairs">Truck Repairs</option>
-              <option value="wages_on_call">Wages / On-Call Pay</option>
+              <option value="wages">Staff Wages</option>
               <option value="refill_cost">Refill / Plant Cost</option>
               <option value="other">Other Expense</option>
             </Select>

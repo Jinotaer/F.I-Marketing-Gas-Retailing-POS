@@ -21,12 +21,8 @@ export function ReceiptPreviewDialog({
 }: ReceiptPreviewDialogProps) {
   if (!order) return null;
 
-  const handlePrint = async () => {
-    if (window.posApi?.isElectron) {
-      await window.posApi.printReceipt();
-    } else {
-      window.print();
-    }
+  const handlePrint = () => {
+    window.print();
   };
 
   return (

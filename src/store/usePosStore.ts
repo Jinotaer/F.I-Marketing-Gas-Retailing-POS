@@ -1,12 +1,15 @@
 import { create } from 'zustand';
 import type {
+  AppNotification,
   AuditLog,
+  CallLog,
   Customer,
   DailyExpense,
   DeliveryStop,
   DeliveryTrip,
+  GpsLocation,
   MedicalBatchNote,
-  OnCallSchedule,
+  OfflineQueuedOrder,
   Order,
   OrderChannel,
   OrderItem,
@@ -15,26 +18,23 @@ import type {
   PosSettings,
   PosStateData,
   Product,
+  StockAdjustmentRequest,
+  StockMovement,
   User,
 } from '@/types/pos';
 import {
   calculateOrderTotals,
   canRolePerform,
   computeFinancialSummary,
-  isOnCallAllowedNow,
+  hasOrderSubmissionId,
+  isProductReferencedInOrders,
 } from '@/lib/domain';
-import {
-  allocateReceiptNumber,
-  detectPersistenceStatus,
-  loadPersistedState,
-  resetPersistedState,
-  savePersistedState,
-  type PersistenceStatus,
-} from '@/lib/repository';
+import { loadPersistedState, resetPersistedState, savePersistedState } from '@/lib/repository';
 import { createSeedState } from '@/lib/seed';
 import { generateId, getTodayISO } from '@/lib/utils';
 
 export interface CreateOrderInput {
+  clientSubmissionId?: string;
   customerId: string;
   channel: OrderChannel;
   items: OrderItem[];
@@ -44,45 +44,42 @@ export interface CreateOrderInput {
   referenceNo?: string;
   proofNote?: string;
   tripId?: string;
+  linkedCallId?: string;
 }
 
 export interface ActionResult<T = undefined> {
   ok: boolean;
   error?: string;
   data?: T;
+  queuedOffline?: boolean;
 }
 
 interface PosStore extends PosStateData {
   hydrated: boolean;
   currentUser: User | null;
-  persistenceStatus: PersistenceStatus;
+  isOnline: boolean;
 
-  hydrate: () => Promise<void>;
-  loginWithPin: (pin: string) => ActionResult<User>;
+  hydrate: () => void;
+  loginWithCredentials: (username: string, password: string) => ActionResult<User>;
   logout: () => void;
+  resetStaffPassword: (newPassword: string) => ActionResult;
+  setOnlineStatus: (online: boolean) => void;
 
-  createOrder: (input: CreateOrderInput) => Promise<ActionResult<Order>>;
-  voidOrRefundOrder: (
-    orderId: string,
-    mode: 'voided' | 'refunded',
-    reason: string
-  ) => ActionResult;
+  createOrder: (input: CreateOrderInput) => ActionResult<Order>;
+  syncOfflineQueue: () => ActionResult<{ syncedCount: number; skippedDuplicates: number }>;
+  voidOrRefundOrder: (orderId: string, mode: 'voided' | 'refunded', reason: string) => ActionResult;
 
-  updateProductSpaces: (
-    productId: string,
-    patch: Partial<
-      Pick<
-        Product,
-        'currentFullQty' | 'maxFullCapacity' | 'currentEmptyQty' | 'maxEmptyCapacity' | 'withCustomerQty'
-      >
-    >,
-    reason: string
-  ) => ActionResult;
-  updateProductPricing: (
-    productId: string,
-    patch: Partial<Pick<Product, 'sellPrice' | 'costPrice' | 'depositPrice' | 'rentalPrice' | 'vatExempt'>>
-  ) => ActionResult;
-  addProduct: (input: Omit<Product, 'id'>) => ActionResult<Product>;
+  // Products & Stock
+  addProduct: (input: Omit<Product, 'id' | 'status'>) => ActionResult<Product>;
+  updateProduct: (productId: string, patch: Partial<Product>, reason: string) => ActionResult;
+  archiveOrDeleteProduct: (productId: string) => ActionResult<{ archived: boolean }>;
+  submitStockAdjustmentRequest: (input: {
+    productId: string;
+    proposedFullQty: number;
+    proposedEmptyQty: number;
+    reason: string;
+  }) => ActionResult;
+  reviewStockAdjustmentRequest: (requestId: string, decision: 'approved' | 'rejected') => ActionResult;
   logRefillBatch: (input: {
     productId: string;
     quantityRefilled: number;
@@ -91,9 +88,12 @@ interface PosStore extends PosStateData {
     supplier: string;
   }) => ActionResult;
 
-  createDeliveryTrip: (input: {
-    driverId: string;
-    truckPlate: string;
+  // Deliveries & Live GPS
+  dispatchDeliveryTrip: (input: {
+    truckId: string;
+    destinationName: string;
+    destinationLat: number;
+    destinationLng: number;
     loadedFull: Record<string, number>;
   }) => ActionResult<DeliveryTrip>;
   recordDeliveryStop: (
@@ -105,7 +105,17 @@ interface PosStore extends PosStateData {
     returnedFullActual: Record<string, number>,
     returnedEmptyActual: Record<string, number>
   ) => ActionResult;
+  simulateTruckGpsMove: (truckId: string) => void;
+  setTruckGpsStaleDemo: (truckId: string, minutesAgo: number) => void;
 
+  // Calls & Notifications
+  logCall: (input: Omit<CallLog, 'id' | 'timestamp' | 'handledBy'>) => ActionResult<CallLog>;
+  updateCallStatus: (callId: string, status: CallLog['status'], linkedOrderId?: string) => ActionResult;
+  sendOwnerNotice: (title: string, message: string) => ActionResult;
+  markNotificationRead: (notificationId: string) => void;
+  markAllNotificationsRead: () => void;
+
+  // B2B & Payments
   verifyPayment: (paymentId: string, decision: 'verified' | 'rejected') => ActionResult;
   settleCreditOrder: (input: {
     orderId: string;
@@ -116,26 +126,32 @@ interface PosStore extends PosStateData {
   addCustomer: (customer: Omit<Customer, 'id'>) => ActionResult<Customer>;
   updateCustomer: (customerId: string, patch: Partial<Customer>) => ActionResult;
 
+  // Finance, Shift, Lock & Settings
   addExpense: (input: Omit<DailyExpense, 'id' | 'recordedBy' | 'createdAt'>) => ActionResult;
   openShift: (openingFloat: number) => ActionResult;
   closeShift: (shiftId: string, actualCash: number, bankDepositLogged: number) => ActionResult;
   lockDay: (date: string, notes?: string) => ActionResult;
-  upsertOnCallSchedule: (schedule: Omit<OnCallSchedule, 'id'> & { id?: string }) => ActionResult;
   updateSettings: (patch: Partial<PosSettings>) => ActionResult;
-  resetDemoData: () => Promise<void>;
+  resetDemoData: () => void;
 }
 
 function extractPersistable(s: PosStore): PosStateData {
   return {
     users: s.users,
-    onCallSchedules: s.onCallSchedules,
     shifts: s.shifts,
     products: s.products,
+    stockMovements: s.stockMovements,
+    stockAdjustmentRequests: s.stockAdjustmentRequests,
     customers: s.customers,
     orders: s.orders,
+    offlineQueue: s.offlineQueue,
     payments: s.payments,
+    trucks: s.trucks,
+    gpsLocations: s.gpsLocations,
     deliveries: s.deliveries,
     batches: s.batches,
+    callLogs: s.callLogs,
+    notifications: s.notifications,
     expenses: s.expenses,
     dailyLocks: s.dailyLocks,
     auditLogs: s.auditLogs,
@@ -168,47 +184,33 @@ const initialSeed = createSeedState();
 
 export const usePosStore = create<PosStore>((set, get) => {
   const persist = () => {
-    void savePersistedState(extractPersistable(get()));
+    savePersistedState(extractPersistable(get()));
   };
 
   return {
     ...initialSeed,
     hydrated: false,
     currentUser: null,
-    persistenceStatus: {
-      mode: 'browser-localstorage',
-      redisConnected: false,
-      message: 'Initializing storage...',
+    isOnline: true,
+
+    hydrate: () => {
+      const data = loadPersistedState();
+      set({ ...data, hydrated: true });
     },
 
-    hydrate: async () => {
-      const [data, status] = await Promise.all([loadPersistedState(), detectPersistenceStatus()]);
-      set({
-        ...data,
-        hydrated: true,
-        persistenceStatus: status,
-      });
-    },
-
-    loginWithPin: (pin: string) => {
+    loginWithCredentials: (username, password) => {
       const state = get();
-      const user = state.users.find((u) => u.pin === pin.trim());
+      const user = state.users.find(
+        (u) => u.username.toLowerCase() === username.trim().toLowerCase() && u.password === password
+      );
       if (!user) {
-        return { ok: false, error: 'Invalid PIN. Please check your individual staff PIN.' };
+        return { ok: false, error: 'Invalid username or password.' };
       }
       if (!user.active) {
-        return { ok: false, error: 'This staff account is deactivated.' };
+        return { ok: false, error: 'This account is currently deactivated.' };
       }
-      const onCallCheck = isOnCallAllowedNow(user, state.onCallSchedules);
-      if (!onCallCheck.allowed) {
-        return { ok: false, error: onCallCheck.reason };
-      }
-
-      const log = makeAudit(user, 'LOGIN', 'user', `${user.name} (${user.role}) signed in via PIN.`, user.id);
-      set({
-        currentUser: user,
-        auditLogs: [log, ...state.auditLogs],
-      });
+      const log = makeAudit(user, 'LOGIN', 'user', `${user.name} (${user.role}) signed in.`, user.id);
+      set({ currentUser: user, auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true, data: user };
     },
@@ -230,7 +232,29 @@ export const usePosStore = create<PosStore>((set, get) => {
       }
     },
 
-    createOrder: async (input) => {
+    resetStaffPassword: (newPassword) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'settings:manage')) {
+        return { ok: false, error: 'Only the Owner can reset staff credentials.' };
+      }
+      if (newPassword.trim().length < 6) {
+        return { ok: false, error: 'Password must be at least 6 characters.' };
+      }
+      const updatedUsers = state.users.map((u) =>
+        u.role === 'staff_manager' ? { ...u, password: newPassword.trim() } : u
+      );
+      const log = makeAudit(user, 'RESET_CREDENTIALS', 'user', 'Owner updated Staff Manager password.');
+      set({ users: updatedUsers, auditLogs: [log, ...state.auditLogs] });
+      persist();
+      return { ok: true };
+    },
+
+    setOnlineStatus: (online) => {
+      set({ isOnline: online });
+    },
+
+    createOrder: (input) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'pos:create_order')) {
@@ -241,7 +265,7 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (state.dailyLocks[today]) {
         return {
           ok: false,
-          error: `Records for ${today} are LOCKED by the Owner. New sales cannot be posted to a locked day.`,
+          error: `Records for ${today} are LOCKED by the Owner. New sales cannot be posted.`,
         };
       }
 
@@ -279,7 +303,36 @@ export const usePosStore = create<PosStore>((set, get) => {
         return { ok: false, error: 'Cash tendered is less than the grand total.' };
       }
 
-      const receiptNumber = await allocateReceiptNumber(state.receiptSeq);
+      const submissionId = input.clientSubmissionId ?? generateId('sub');
+
+      // Duplicate submission protection
+      if (hasOrderSubmissionId(submissionId, state.orders)) {
+        return { ok: false, error: 'Duplicate submission prevented (order already synchronized).' };
+      }
+
+      // If offline, queue locally with idempotency key
+      if (!state.isOnline) {
+        const queued: OfflineQueuedOrder = {
+          clientSubmissionId: submissionId,
+          queuedAt: new Date().toISOString(),
+          customerId: customer.id,
+          customerName: customer.name,
+          channel: input.channel,
+          items: input.items,
+          discount: input.discount,
+          paymentMethod: input.paymentMethod,
+          cashTendered: input.cashTendered,
+          referenceNo: input.referenceNo,
+          proofNote: input.proofNote,
+          estimatedTotal: totals.grandTotal,
+          linkedCallId: input.linkedCallId,
+        };
+        set({ offlineQueue: [queued, ...state.offlineQueue] });
+        persist();
+        return { ok: true, queuedOffline: true };
+      }
+
+      const receiptNumber = state.receiptSeq;
       const nowIso = new Date().toISOString();
       const orderId = generateId('ord');
 
@@ -292,6 +345,7 @@ export const usePosStore = create<PosStore>((set, get) => {
 
       const newOrder: Order = {
         id: orderId,
+        clientSubmissionId: submissionId,
         receiptNumber,
         date: today,
         createdAt: nowIso,
@@ -309,9 +363,10 @@ export const usePosStore = create<PosStore>((set, get) => {
         paymentStatus,
         status: 'completed',
         tripId: input.tripId,
+        linkedCallId: input.linkedCallId,
       };
 
-      // Update cylinder spaces automatically
+      const newMovements: StockMovement[] = [];
       const updatedProducts = state.products.map((prod) => {
         const matchingItems = input.items.filter((i) => i.productId === prod.id);
         if (matchingItems.length === 0 || !prod.trackCylinderSpace) return prod;
@@ -323,13 +378,36 @@ export const usePosStore = create<PosStore>((set, get) => {
         for (const item of matchingItems) {
           if (item.kind === 'swap_refill') {
             currentFullQty = Math.max(0, currentFullQty - item.quantity);
-            currentEmptyQty = currentEmptyQty + item.quantity;
+            currentEmptyQty += item.quantity;
+            newMovements.push({
+              id: generateId('mov'),
+              timestamp: nowIso,
+              productId: prod.id,
+              productName: prod.name,
+              movementType: 'sale_swap',
+              fullDelta: -item.quantity,
+              emptyDelta: item.quantity,
+              source: `Receipt #${receiptNumber}`,
+              referenceId: orderId,
+              recordedBy: user.name,
+            });
           } else if (item.kind === 'new_tank_deposit' || item.kind === 'rental') {
             currentFullQty = Math.max(0, currentFullQty - item.quantity);
-            withCustomerQty = withCustomerQty + item.quantity;
+            withCustomerQty += item.quantity;
+            newMovements.push({
+              id: generateId('mov'),
+              timestamp: nowIso,
+              productId: prod.id,
+              productName: prod.name,
+              movementType: 'sale_new_tank',
+              fullDelta: -item.quantity,
+              emptyDelta: 0,
+              source: `Receipt #${receiptNumber}`,
+              referenceId: orderId,
+              recordedBy: user.name,
+            });
           }
         }
-
         return { ...prod, currentFullQty, currentEmptyQty, withCustomerQty };
       });
 
@@ -358,7 +436,6 @@ export const usePosStore = create<PosStore>((set, get) => {
         newPayments.unshift(pay);
       }
 
-      // Update open shift expected cash if paid in cash
       const updatedShifts = state.shifts.map((sh) => {
         if (sh.status === 'open' && sh.date === today && input.paymentMethod === 'cash') {
           return { ...sh, expectedCash: Number((sh.expectedCash + totals.grandTotal).toFixed(2)) };
@@ -366,11 +443,34 @@ export const usePosStore = create<PosStore>((set, get) => {
         return sh;
       });
 
+      const updatedCalls = input.linkedCallId
+        ? state.callLogs.map((c) =>
+            c.id === input.linkedCallId
+              ? { ...c, status: 'converted' as const, linkedOrderId: orderId }
+              : c
+          )
+        : state.callLogs;
+
+      // Automatic Owner notification on confirmed sale
+      const itemSummary = input.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ');
+      const saleNotif: AppNotification = {
+        id: generateId('notif'),
+        timestamp: nowIso,
+        senderName: user.name,
+        senderRole: user.role,
+        recipientRole: 'owner',
+        type: 'sale',
+        title: `Sale Confirmed: Receipt #${receiptNumber}`,
+        message: `${customer.name}: ${itemSummary} (${state.settings.currencySymbol}${totals.grandTotal.toFixed(2)}, ${paymentStatus.replace('_', ' ')}).`,
+        read: user.role === 'owner',
+        entityId: orderId,
+      };
+
       const log = makeAudit(
         user,
         'CREATE_ORDER',
         'order',
-        `Receipt #${receiptNumber} (${customer.name}) — ${totals.totalItemsSold} item(s), Total ${state.settings.currencySymbol}${totals.grandTotal.toFixed(2)} via ${input.paymentMethod}.`,
+        `Receipt #${receiptNumber} (${customer.name}): ${totals.totalItemsSold} item(s), Total ${state.settings.currencySymbol}${totals.grandTotal.toFixed(2)} via ${input.paymentMethod}.`,
         orderId
       );
 
@@ -378,12 +478,51 @@ export const usePosStore = create<PosStore>((set, get) => {
         orders: [newOrder, ...state.orders],
         payments: newPayments,
         products: updatedProducts,
+        stockMovements: [...newMovements, ...state.stockMovements],
         shifts: updatedShifts,
+        callLogs: updatedCalls,
+        notifications: [saleNotif, ...state.notifications],
         receiptSeq: receiptNumber + 1,
         auditLogs: [log, ...state.auditLogs],
       });
       persist();
       return { ok: true, data: newOrder };
+    },
+
+    syncOfflineQueue: () => {
+      const state = get();
+      if (!state.isOnline) {
+        return { ok: false, error: 'Cannot synchronize while offline. Reconnect first.' };
+      }
+      const queue = [...state.offlineQueue].reverse(); // FIFO
+      let syncedCount = 0;
+      let skippedDuplicates = 0;
+
+      for (const item of queue) {
+        if (hasOrderSubmissionId(item.clientSubmissionId, get().orders)) {
+          skippedDuplicates++;
+          continue;
+        }
+        const res = get().createOrder({
+          clientSubmissionId: item.clientSubmissionId,
+          customerId: item.customerId,
+          channel: item.channel,
+          items: item.items,
+          discount: item.discount,
+          paymentMethod: item.paymentMethod,
+          cashTendered: item.cashTendered,
+          referenceNo: item.referenceNo,
+          proofNote: item.proofNote,
+          linkedCallId: item.linkedCallId,
+        });
+        if (res.ok && !res.queuedOffline) {
+          syncedCount++;
+        }
+      }
+
+      set({ offlineQueue: [] });
+      persist();
+      return { ok: true, data: { syncedCount, skippedDuplicates } };
     },
 
     voidOrRefundOrder: (orderId, mode, reason) => {
@@ -392,17 +531,15 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!user || !canRolePerform(user.role, 'pos:void_refund')) {
         return { ok: false, error: 'Only the Owner can approve voids or refunds.' };
       }
-      if (!reason.trim()) {
-        return { ok: false, error: 'Please provide a reason for the void/refund.' };
-      }
+      if (!reason.trim()) return { ok: false, error: 'Provide a reason for the void or refund.' };
 
       const target = state.orders.find((o) => o.id === orderId);
-      if (!target) return { ok: false, error: 'Order not found.' };
-      if (target.status !== 'completed') {
-        return { ok: false, error: 'Order is already voided or refunded.' };
+      if (!target || target.status !== 'completed') {
+        return { ok: false, error: 'Order not found or already voided/refunded.' };
       }
 
-      // Restore cylinder spaces when voiding/refunding
+      const nowIso = new Date().toISOString();
+      const restoreMovements: StockMovement[] = [];
       const updatedProducts = state.products.map((prod) => {
         const matchingItems = target.items.filter((i) => i.productId === prod.id);
         if (matchingItems.length === 0 || !prod.trackCylinderSpace) return prod;
@@ -414,6 +551,18 @@ export const usePosStore = create<PosStore>((set, get) => {
           if (item.kind === 'swap_refill') {
             currentFullQty += item.quantity;
             currentEmptyQty = Math.max(0, currentEmptyQty - item.quantity);
+            restoreMovements.push({
+              id: generateId('mov'),
+              timestamp: nowIso,
+              productId: prod.id,
+              productName: prod.name,
+              movementType: 'void_restore',
+              fullDelta: item.quantity,
+              emptyDelta: -item.quantity,
+              source: `${mode.toUpperCase()} #${target.receiptNumber}`,
+              referenceId: orderId,
+              recordedBy: user.name,
+            });
           } else if (item.kind === 'new_tank_deposit' || item.kind === 'rental') {
             currentFullQty += item.quantity;
             withCustomerQty = Math.max(0, withCustomerQty - item.quantity);
@@ -432,62 +581,16 @@ export const usePosStore = create<PosStore>((set, get) => {
         user,
         mode === 'voided' ? 'VOID_ORDER' : 'REFUND_ORDER',
         'order',
-        `${mode.toUpperCase()} Receipt #${target.receiptNumber} (${state.settings.currencySymbol}${target.grandTotal.toFixed(2)}). Reason: ${reason.trim()}`,
+        `${mode.toUpperCase()} Receipt #${target.receiptNumber}. Reason: ${reason.trim()}`,
         orderId
       );
 
       set({
         orders: updatedOrders,
         products: updatedProducts,
+        stockMovements: [...restoreMovements, ...state.stockMovements],
         auditLogs: [log, ...state.auditLogs],
       });
-      persist();
-      return { ok: true };
-    },
-
-    updateProductSpaces: (productId, patch, reason) => {
-      const state = get();
-      const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'spaces:update_counts')) {
-        return { ok: false, error: 'Permission denied for space updates.' };
-      }
-      const existing = state.products.find((p) => p.id === productId);
-      if (!existing) return { ok: false, error: 'Product not found.' };
-
-      const updated = state.products.map((p) => (p.id === productId ? { ...p, ...patch } : p));
-      const next = updated.find((p) => p.id === productId)!;
-
-      const log = makeAudit(
-        user,
-        'UPDATE_SPACES',
-        'product',
-        `${existing.name}: Full ${existing.currentFullQty}/${existing.maxFullCapacity} -> ${next.currentFullQty}/${next.maxFullCapacity}, Empty ${existing.currentEmptyQty}/${existing.maxEmptyCapacity} -> ${next.currentEmptyQty}/${next.maxEmptyCapacity}. Note: ${reason || 'Manual count check'}`,
-        productId
-      );
-
-      set({ products: updated, auditLogs: [log, ...state.auditLogs] });
-      persist();
-      return { ok: true };
-    },
-
-    updateProductPricing: (productId, patch) => {
-      const state = get();
-      const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'pos:edit_prices')) {
-        return { ok: false, error: 'Only the Owner can edit product prices.' };
-      }
-      const existing = state.products.find((p) => p.id === productId);
-      if (!existing) return { ok: false, error: 'Product not found.' };
-
-      const updated = state.products.map((p) => (p.id === productId ? { ...p, ...patch } : p));
-      const log = makeAudit(
-        user,
-        'EDIT_PRICE',
-        'product',
-        `Updated pricing/tax for ${existing.name}: ${JSON.stringify(patch)}`,
-        productId
-      );
-      set({ products: updated, auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true };
     },
@@ -495,15 +598,15 @@ export const usePosStore = create<PosStore>((set, get) => {
     addProduct: (input) => {
       const state = get();
       const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'spaces:log_refill_batch')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can add new products.' };
+      if (!user || !canRolePerform(user.role, 'products:manage')) {
+        return { ok: false, error: 'Only the Owner can add product master records.' };
       }
-      if (!input.name.trim()) {
-        return { ok: false, error: 'Product name is required.' };
-      }
+      if (!input.name.trim()) return { ok: false, error: 'Product name is required.' };
+
       const created: Product = {
         ...input,
         id: generateId('prod'),
+        status: 'active',
         name: input.name.trim(),
         sku: input.sku.trim().toUpperCase() || `SKU-${Date.now().toString(36).toUpperCase()}`,
         unitLabel: input.unitLabel.trim() || 'Unit',
@@ -512,29 +615,236 @@ export const usePosStore = create<PosStore>((set, get) => {
         user,
         'ADD_PRODUCT',
         'product',
-        `Added product ${created.name} (${created.sku}) — Full ${created.currentFullQty}/${created.maxFullCapacity}, Empty ${created.currentEmptyQty}/${created.maxEmptyCapacity}, Price ${state.settings.currencySymbol}${created.sellPrice.toFixed(2)}.`,
+        `Added product ${created.name} (${created.sku}), Price ${state.settings.currencySymbol}${created.sellPrice.toFixed(2)}.`,
         created.id
       );
+      set({ products: [...state.products, created], auditLogs: [log, ...state.auditLogs] });
+      persist();
+      return { ok: true, data: created };
+    },
+
+    updateProduct: (productId, patch, reason) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'products:manage')) {
+        return { ok: false, error: 'Only the Owner can edit product settings, prices, or stock directly.' };
+      }
+      const existing = state.products.find((p) => p.id === productId);
+      if (!existing) return { ok: false, error: 'Product not found.' };
+
+      const updated = state.products.map((p) => (p.id === productId ? { ...p, ...patch } : p));
+      const next = updated.find((p) => p.id === productId)!;
+
+      const movements = [...state.stockMovements];
+      if (
+        next.currentFullQty !== existing.currentFullQty ||
+        next.currentEmptyQty !== existing.currentEmptyQty
+      ) {
+        movements.unshift({
+          id: generateId('mov'),
+          timestamp: new Date().toISOString(),
+          productId,
+          productName: next.name,
+          movementType: 'owner_adjustment',
+          fullDelta: next.currentFullQty - existing.currentFullQty,
+          emptyDelta: next.currentEmptyQty - existing.currentEmptyQty,
+          source: reason || 'Owner manual adjustment',
+          recordedBy: user.name,
+        });
+      }
+
+      const log = makeAudit(
+        user,
+        'UPDATE_PRODUCT',
+        'product',
+        `Updated ${existing.name}: Full ${existing.currentFullQty}->${next.currentFullQty}, Empty ${existing.currentEmptyQty}->${next.currentEmptyQty}, Price ${existing.sellPrice}->${next.sellPrice}. Note: ${reason || 'Owner edit'}`,
+        productId
+      );
+
       set({
-        products: [...state.products, created],
+        products: updated,
+        stockMovements: movements,
         auditLogs: [log, ...state.auditLogs],
       });
       persist();
-      return { ok: true, data: created };
+      return { ok: true };
+    },
+
+    archiveOrDeleteProduct: (productId) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'products:manage')) {
+        return { ok: false, error: 'Only the Owner can archive or delete products.' };
+      }
+      const prod = state.products.find((p) => p.id === productId);
+      if (!prod) return { ok: false, error: 'Product not found.' };
+
+      const referenced = isProductReferencedInOrders(productId, state.orders);
+      if (referenced) {
+        const updated = state.products.map((p) =>
+          p.id === productId ? { ...p, status: 'archived' as const } : p
+        );
+        const log = makeAudit(
+          user,
+          'ARCHIVE_PRODUCT',
+          'product',
+          `Archived ${prod.name} (preserved because it is referenced in sales history).`,
+          productId
+        );
+        set({ products: updated, auditLogs: [log, ...state.auditLogs] });
+        persist();
+        return { ok: true, data: { archived: true } };
+      }
+
+      const updated = state.products.filter((p) => p.id !== productId);
+      const log = makeAudit(user, 'DELETE_PRODUCT', 'product', `Deleted unused product ${prod.name}.`, productId);
+      set({ products: updated, auditLogs: [log, ...state.auditLogs] });
+      persist();
+      return { ok: true, data: { archived: false } };
+    },
+
+    submitStockAdjustmentRequest: ({ productId, proposedFullQty, proposedEmptyQty, reason }) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'spaces:request_adjustment')) {
+        return { ok: false, error: 'Permission denied.' };
+      }
+      const prod = state.products.find((p) => p.id === productId);
+      if (!prod) return { ok: false, error: 'Product not found.' };
+      if (!reason.trim()) return { ok: false, error: 'Provide a reason for the count adjustment request.' };
+
+      const nowIso = new Date().toISOString();
+      const req: StockAdjustmentRequest = {
+        id: generateId('adj'),
+        productId,
+        productName: prod.name,
+        requestedBy: user.name,
+        requestedAt: nowIso,
+        currentFullQty: prod.currentFullQty,
+        proposedFullQty,
+        currentEmptyQty: prod.currentEmptyQty,
+        proposedEmptyQty,
+        reason: reason.trim(),
+        status: 'pending',
+      };
+
+      const notif: AppNotification = {
+        id: generateId('notif'),
+        timestamp: nowIso,
+        senderName: user.name,
+        senderRole: user.role,
+        recipientRole: 'owner',
+        type: 'adjustment_request',
+        title: `Stock Count Request: ${prod.name}`,
+        message: `${user.name} requested Full ${prod.currentFullQty}->${proposedFullQty}, Empty ${prod.currentEmptyQty}->${proposedEmptyQty}. Reason: ${reason.trim()}`,
+        read: false,
+        entityId: req.id,
+      };
+
+      const log = makeAudit(
+        user,
+        'REQUEST_STOCK_ADJUSTMENT',
+        'stock_adjustment',
+        `Requested adjustment for ${prod.name}: Full ${proposedFullQty}, Empty ${proposedEmptyQty}.`,
+        req.id
+      );
+
+      set({
+        stockAdjustmentRequests: [req, ...state.stockAdjustmentRequests],
+        notifications: [notif, ...state.notifications],
+        auditLogs: [log, ...state.auditLogs],
+      });
+      persist();
+      return { ok: true };
+    },
+
+    reviewStockAdjustmentRequest: (requestId, decision) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'spaces:approve_adjustments')) {
+        return { ok: false, error: 'Only the Owner can approve or reject stock adjustment requests.' };
+      }
+      const req = state.stockAdjustmentRequests.find((r) => r.id === requestId);
+      if (!req || req.status !== 'pending') {
+        return { ok: false, error: 'Pending request not found.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedProducts = state.products;
+      const movements = [...state.stockMovements];
+
+      if (decision === 'approved') {
+        updatedProducts = state.products.map((p) => {
+          if (p.id !== req.productId) return p;
+          movements.unshift({
+            id: generateId('mov'),
+            timestamp: nowIso,
+            productId: p.id,
+            productName: p.name,
+            movementType: 'owner_adjustment',
+            fullDelta: req.proposedFullQty - p.currentFullQty,
+            emptyDelta: req.proposedEmptyQty - p.currentEmptyQty,
+            source: `Approved Staff Request (${req.reason})`,
+            referenceId: req.id,
+            recordedBy: user.name,
+          });
+          return {
+            ...p,
+            currentFullQty: req.proposedFullQty,
+            currentEmptyQty: req.proposedEmptyQty,
+          };
+        });
+      }
+
+      const updatedReqs = state.stockAdjustmentRequests.map((r) =>
+        r.id === requestId
+          ? { ...r, status: decision, reviewedBy: user.name, reviewedAt: nowIso }
+          : r
+      );
+
+      const notif: AppNotification = {
+        id: generateId('notif'),
+        timestamp: nowIso,
+        senderName: user.name,
+        senderRole: 'owner',
+        recipientRole: 'staff_manager',
+        type: 'owner_notice',
+        title: `Stock Request ${decision.toUpperCase()}: ${req.productName}`,
+        message: `Owner ${decision} your count adjustment for ${req.productName} (Full ${req.proposedFullQty}, Empty ${req.proposedEmptyQty}).`,
+        read: false,
+        entityId: req.id,
+      };
+
+      const log = makeAudit(
+        user,
+        decision === 'approved' ? 'APPROVE_STOCK_ADJUSTMENT' : 'REJECT_STOCK_ADJUSTMENT',
+        'stock_adjustment',
+        `${decision.toUpperCase()} stock request for ${req.productName}.`,
+        req.id
+      );
+
+      set({
+        products: updatedProducts,
+        stockMovements: movements,
+        stockAdjustmentRequests: updatedReqs,
+        notifications: [notif, ...state.notifications],
+        auditLogs: [log, ...state.auditLogs],
+      });
+      persist();
+      return { ok: true };
     },
 
     logRefillBatch: ({ productId, quantityRefilled, batchLotNo, hydroTestExpiry, supplier }) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'spaces:log_refill_batch')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can log refill batches.' };
+        return { ok: false, error: 'Only the Owner can log refill batches.' };
       }
-      if (quantityRefilled <= 0) {
-        return { ok: false, error: 'Refill quantity must be greater than zero.' };
-      }
+      if (quantityRefilled <= 0) return { ok: false, error: 'Refill quantity must be greater than zero.' };
       const prod = state.products.find((p) => p.id === productId);
       if (!prod) return { ok: false, error: 'Product not found.' };
 
+      const nowIso = new Date().toISOString();
       const updatedProducts = state.products.map((p) =>
         p.id === productId
           ? {
@@ -555,35 +865,48 @@ export const usePosStore = create<PosStore>((set, get) => {
         hydroTestExpiry,
         supplier: supplier.trim() || 'Gas Refill Plant',
         recordedBy: user.name,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+      };
+
+      const mov: StockMovement = {
+        id: generateId('mov'),
+        timestamp: nowIso,
+        productId,
+        productName: prod.name,
+        movementType: 'refill_batch',
+        fullDelta: quantityRefilled,
+        emptyDelta: -Math.min(prod.currentEmptyQty, quantityRefilled),
+        source: `Refill Batch ${batch.batchLotNo}`,
+        referenceId: batch.id,
+        recordedBy: user.name,
       };
 
       const log = makeAudit(
         user,
         'LOG_REFILL_BATCH',
         'batch',
-        `Refilled ${quantityRefilled}x ${prod.name} (Lot: ${batch.batchLotNo}, Hydro-Test Exp: ${hydroTestExpiry || 'N/A'}).`,
+        `Refilled ${quantityRefilled}x ${prod.name} (Lot: ${batch.batchLotNo}).`,
         batch.id
       );
 
       set({
         products: updatedProducts,
         batches: [batch, ...state.batches],
+        stockMovements: [mov, ...state.stockMovements],
         auditLogs: [log, ...state.auditLogs],
       });
       persist();
       return { ok: true };
     },
 
-    createDeliveryTrip: ({ driverId, truckPlate, loadedFull }) => {
+    dispatchDeliveryTrip: ({ truckId, destinationName, destinationLat, destinationLng, loadedFull }) => {
       const state = get();
       const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'delivery:load_truck')) {
-        return { ok: false, error: 'Permission denied to create truck load sheet.' };
+      if (!user || !canRolePerform(user.role, 'delivery:dispatch')) {
+        return { ok: false, error: 'Only the Owner can create and dispatch delivery trips.' };
       }
-
-      const driver = state.users.find((u) => u.id === driverId);
-      if (!driver) return { ok: false, error: 'Selected driver not found.' };
+      const truck = state.trucks.find((t) => t.id === truckId);
+      if (!truck) return { ok: false, error: 'Truck not found.' };
 
       const cleanLoad: Record<string, number> = {};
       let totalLoaded = 0;
@@ -593,13 +916,24 @@ export const usePosStore = create<PosStore>((set, get) => {
           totalLoaded += qty;
         }
       }
-      if (totalLoaded === 0) {
-        return { ok: false, error: 'Enter at least one full cylinder loaded onto the truck.' };
-      }
+      if (totalLoaded === 0) return { ok: false, error: 'Enter at least one cylinder to load.' };
 
+      const nowIso = new Date().toISOString();
+      const newMovs: StockMovement[] = [];
       const updatedProducts = state.products.map((p) => {
         const qty = cleanLoad[p.id] ?? 0;
         if (qty <= 0 || !p.trackCylinderSpace) return p;
+        newMovs.push({
+          id: generateId('mov'),
+          timestamp: nowIso,
+          productId: p.id,
+          productName: p.name,
+          movementType: 'truck_load',
+          fullDelta: -qty,
+          emptyDelta: 0,
+          source: `Dispatch ${truck.plateNumber}`,
+          recordedBy: user.name,
+        });
         return {
           ...p,
           currentFullQty: Math.max(0, p.currentFullQty - qty),
@@ -610,26 +944,30 @@ export const usePosStore = create<PosStore>((set, get) => {
       const trip: DeliveryTrip = {
         id: generateId('trip'),
         date: getTodayISO(),
-        driverId: driver.id,
-        driverName: driver.name,
-        truckPlate: truckPlate.trim() || 'TRUCK-01',
+        truckId: truck.id,
+        truckPlate: truck.plateNumber,
+        driverName: truck.driverLabel,
+        destinationName: destinationName.trim() || 'Assigned Delivery Route',
+        destinationLat,
+        destinationLng,
         loadedFull: cleanLoad,
         stops: [],
         status: 'in_transit',
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         createdBy: user.id,
       };
 
       const log = makeAudit(
         user,
-        'LOAD_TRUCK',
+        'DISPATCH_DELIVERY',
         'delivery_trip',
-        `Morning load-out for ${driver.name} (${trip.truckPlate}): ${totalLoaded} full cylinders dispatched.`,
+        `Dispatched ${truck.plateNumber} to ${trip.destinationName} with ${totalLoaded} full cylinders.`,
         trip.id
       );
 
       set({
         products: updatedProducts,
+        stockMovements: [...newMovs, ...state.stockMovements],
         deliveries: [trip, ...state.deliveries],
         auditLogs: [log, ...state.auditLogs],
       });
@@ -640,13 +978,12 @@ export const usePosStore = create<PosStore>((set, get) => {
     recordDeliveryStop: (tripId, input) => {
       const state = get();
       const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'delivery:record_stop')) {
+      if (!user || !canRolePerform(user.role, 'delivery:record_counts')) {
         return { ok: false, error: 'Permission denied to record delivery stops.' };
       }
       const trip = state.deliveries.find((t) => t.id === tripId);
-      if (!trip) return { ok: false, error: 'Delivery trip not found.' };
-      if (trip.status === 'reconciled') {
-        return { ok: false, error: 'Trip is already reconciled and closed.' };
+      if (!trip || trip.status === 'reconciled') {
+        return { ok: false, error: 'Active delivery trip not found.' };
       }
       if (
         (input.paymentMethod === 'cod' ||
@@ -654,10 +991,7 @@ export const usePosStore = create<PosStore>((set, get) => {
           input.paymentMethod === 'e_wallet') &&
         !input.paymentRef?.trim()
       ) {
-        return {
-          ok: false,
-          error: 'Payment proof / receipt reference is required (drivers cannot mark cash paid without proof).',
-        };
+        return { ok: false, error: 'Payment proof / reference number is required.' };
       }
 
       const stop: DeliveryStop = {
@@ -671,14 +1005,11 @@ export const usePosStore = create<PosStore>((set, get) => {
         t.id === tripId ? { ...t, stops: [...t.stops, stop] } : t
       );
 
-      const deliveredCount = Object.values(input.deliveredFull).reduce((a, b) => a + b, 0);
-      const emptyCount = Object.values(input.pickedUpEmpty).reduce((a, b) => a + b, 0);
-
       const log = makeAudit(
         user,
         'RECORD_DELIVERY_STOP',
         'delivery_trip',
-        `Stop at ${input.customerName}: Delivered ${deliveredCount} full, picked up ${emptyCount} empty. Signature: ${input.customerSignature || 'Pending'}.`,
+        `Recorded stop at ${input.customerName} on trip ${trip.truckPlate}.`,
         tripId
       );
 
@@ -691,14 +1022,15 @@ export const usePosStore = create<PosStore>((set, get) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'delivery:reconcile')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can reconcile end-of-day truck returns.' };
+        return { ok: false, error: 'Only the Owner can finalize and reconcile truck returns.' };
       }
       const trip = state.deliveries.find((t) => t.id === tripId);
-      if (!trip) return { ok: false, error: 'Trip not found.' };
-      if (trip.status === 'reconciled') {
-        return { ok: false, error: 'Trip is already reconciled.' };
+      if (!trip || trip.status === 'reconciled') {
+        return { ok: false, error: 'Open trip not found.' };
       }
 
+      const nowIso = new Date().toISOString();
+      const newMovs: StockMovement[] = [];
       const updatedProducts = state.products.map((p) => {
         if (!p.trackCylinderSpace) return p;
         const loaded = trip.loadedFull[p.id] ?? 0;
@@ -706,10 +1038,23 @@ export const usePosStore = create<PosStore>((set, get) => {
         const retEmpty = returnedEmptyActual[p.id] ?? 0;
         const deliv = trip.stops.reduce((s, st) => s + (st.deliveredFull[p.id] ?? 0), 0);
         const picked = trip.stops.reduce((s, st) => s + (st.pickedUpEmpty[p.id] ?? 0), 0);
-
         if (loaded === 0 && retFull === 0 && retEmpty === 0 && deliv === 0) return p;
 
-        // Cylinders delivered minus empties picked up remain with customer (if net positive)
+        if (retFull > 0 || retEmpty > 0) {
+          newMovs.push({
+            id: generateId('mov'),
+            timestamp: nowIso,
+            productId: p.id,
+            productName: p.name,
+            movementType: 'truck_return',
+            fullDelta: retFull,
+            emptyDelta: retEmpty,
+            source: `Truck Return ${trip.truckPlate}`,
+            referenceId: tripId,
+            recordedBy: user.name,
+          });
+        }
+
         const netLeftWithCustomers = Math.max(0, deliv - picked);
         return {
           ...p,
@@ -727,7 +1072,7 @@ export const usePosStore = create<PosStore>((set, get) => {
               returnedFullActual,
               returnedEmptyActual,
               status: 'reconciled' as const,
-              reconciledAt: new Date().toISOString(),
+              reconciledAt: nowIso,
               reconciledBy: user.name,
             }
           : t
@@ -737,12 +1082,13 @@ export const usePosStore = create<PosStore>((set, get) => {
         user,
         'RECONCILE_TRIP',
         'delivery_trip',
-        `Reconciled truck ${trip.truckPlate} (${trip.driverName}). Returned full & empty counts checked into warehouse.`,
+        `Reconciled truck ${trip.truckPlate} returns without double-deducting inventory.`,
         tripId
       );
 
       set({
         products: updatedProducts,
+        stockMovements: [...newMovs, ...state.stockMovements],
         deliveries: updatedDeliveries,
         auditLogs: [log, ...state.auditLogs],
       });
@@ -750,11 +1096,149 @@ export const usePosStore = create<PosStore>((set, get) => {
       return { ok: true };
     },
 
+    simulateTruckGpsMove: (truckId) => {
+      const state = get();
+      const history = state.gpsLocations.filter((g) => g.truckId === truckId);
+      const last = history[history.length - 1];
+      const activeTrip = state.deliveries.find((d) => d.truckId === truckId && d.status !== 'reconciled');
+      const targetLat = activeTrip?.destinationLat ?? 14.5868;
+      const targetLng = activeTrip?.destinationLng ?? 121.0742;
+
+      const curLat = last?.lat ?? 14.6185;
+      const curLng = last?.lng ?? 121.0321;
+      const nextLat = Number((curLat + (targetLat - curLat) * 0.35).toFixed(5));
+      const nextLng = Number((curLng + (targetLng - curLng) * 0.35).toFixed(5));
+
+      const ping: GpsLocation = {
+        id: generateId('gps'),
+        truckId,
+        lat: nextLat,
+        lng: nextLng,
+        speedKph: Math.floor(24 + Math.random() * 18),
+        headingLabel: activeTrip
+          ? `En route to ${activeTrip.destinationName}`
+          : 'Returning to Main Depot',
+        timestamp: new Date().toISOString(),
+      };
+
+      set({ gpsLocations: [...state.gpsLocations, ping] });
+      persist();
+    },
+
+    setTruckGpsStaleDemo: (truckId, minutesAgo) => {
+      const state = get();
+      const history = state.gpsLocations.filter((g) => g.truckId === truckId);
+      const last = history[history.length - 1];
+      if (!last) return;
+      const fakeTime = new Date(Date.now() - minutesAgo * 60000).toISOString();
+      const updated = state.gpsLocations.map((g) =>
+        g.id === last.id ? { ...g, timestamp: fakeTime } : g
+      );
+      set({ gpsLocations: updated });
+      persist();
+    },
+
+    logCall: (input) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'calls:manage')) {
+        return { ok: false, error: 'Permission denied.' };
+      }
+      const created: CallLog = {
+        ...input,
+        id: generateId('call'),
+        timestamp: new Date().toISOString(),
+        handledBy: input.status === 'missed' ? 'Missed Call' : user.name,
+      };
+      const log = makeAudit(
+        user,
+        'LOG_CALL',
+        'call_log',
+        `${created.status.toUpperCase()} call from ${created.callerName} (${created.phone}): ${created.requestedItems}`,
+        created.id
+      );
+      set({ callLogs: [created, ...state.callLogs], auditLogs: [log, ...state.auditLogs] });
+      persist();
+      return { ok: true, data: created };
+    },
+
+    updateCallStatus: (callId, status, linkedOrderId) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'calls:manage')) {
+        return { ok: false, error: 'Permission denied.' };
+      }
+      const updated = state.callLogs.map((c) =>
+        c.id === callId
+          ? {
+              ...c,
+              status,
+              handledBy: status === 'missed' ? c.handledBy : user.name,
+              linkedOrderId: linkedOrderId ?? c.linkedOrderId,
+            }
+          : c
+      );
+      set({ callLogs: updated });
+      persist();
+      return { ok: true };
+    },
+
+    sendOwnerNotice: (title, message) => {
+      const state = get();
+      const user = state.currentUser;
+      if (!user || !canRolePerform(user.role, 'notifications:send_staff')) {
+        return { ok: false, error: 'Only the Owner can send notices to the Staff POS.' };
+      }
+      if (!title.trim() || !message.trim()) {
+        return { ok: false, error: 'Title and message are required.' };
+      }
+      const notif: AppNotification = {
+        id: generateId('notif'),
+        timestamp: new Date().toISOString(),
+        senderName: user.name,
+        senderRole: 'owner',
+        recipientRole: 'staff_manager',
+        type: 'owner_notice',
+        title: title.trim(),
+        message: message.trim(),
+        read: false,
+      };
+      const log = makeAudit(user, 'SEND_NOTICE', 'notification', `Sent notice to Staff POS: "${title.trim()}"`, notif.id);
+      set({
+        notifications: [notif, ...state.notifications],
+        auditLogs: [log, ...state.auditLogs],
+      });
+      persist();
+      return { ok: true };
+    },
+
+    markNotificationRead: (notificationId) => {
+      const state = get();
+      set({
+        notifications: state.notifications.map((n) =>
+          n.id === notificationId ? { ...n, read: true } : n
+        ),
+      });
+      persist();
+    },
+
+    markAllNotificationsRead: () => {
+      const state = get();
+      const role = state.currentUser?.role;
+      if (!role) return;
+      set({
+        notifications: state.notifications.map((n) =>
+          n.recipientRole === role || n.recipientRole === 'all' ? { ...n, read: true } : n
+        ),
+      });
+      persist();
+    },
+
     verifyPayment: (paymentId, decision) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'payments:verify')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can verify payment proofs.' };
+        return { ok: false, error: 'Only the Owner can verify payment proofs.' };
       }
       const target = state.payments.find((p) => p.id === paymentId);
       if (!target) return { ok: false, error: 'Payment record not found.' };
@@ -765,29 +1249,21 @@ export const usePosStore = create<PosStore>((set, get) => {
           ? { ...p, verificationStatus: decision, verifiedBy: user.name, verifiedAt: nowIso }
           : p
       );
-
-      const updatedOrders = state.orders.map((o) => {
-        if (o.id !== target.orderId) return o;
-        return {
-          ...o,
-          paymentStatus:
-            decision === 'verified' ? ('paid' as const) : ('unpaid_credit' as const),
-        };
-      });
+      const updatedOrders = state.orders.map((o) =>
+        o.id === target.orderId
+          ? { ...o, paymentStatus: decision === 'verified' ? ('paid' as const) : ('unpaid_credit' as const) }
+          : o
+      );
 
       const log = makeAudit(
         user,
         decision === 'verified' ? 'VERIFY_PAYMENT' : 'REJECT_PAYMENT',
         'payment',
-        `${decision.toUpperCase()} payment for Receipt #${target.receiptNumber} (${state.settings.currencySymbol}${target.amount.toFixed(2)}, Ref: ${target.referenceNo ?? 'N/A'}).`,
+        `${decision.toUpperCase()} payment for Receipt #${target.receiptNumber}.`,
         paymentId
       );
 
-      set({
-        payments: updatedPayments,
-        orders: updatedOrders,
-        auditLogs: [log, ...state.auditLogs],
-      });
+      set({ payments: updatedPayments, orders: updatedOrders, auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true };
     },
@@ -796,7 +1272,7 @@ export const usePosStore = create<PosStore>((set, get) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'payments:verify')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can settle B2B credit invoices.' };
+        return { ok: false, error: 'Only the Owner can settle B2B credit invoices.' };
       }
       const order = state.orders.find((o) => o.id === orderId);
       if (!order) return { ok: false, error: 'Order not found.' };
@@ -824,12 +1300,11 @@ export const usePosStore = create<PosStore>((set, get) => {
           ? { ...o, paymentStatus: isCash ? ('paid' as const) : ('pending_verification' as const) }
           : o
       );
-
       const log = makeAudit(
         user,
         'SETTLE_B2B_CREDIT',
         'order',
-        `Recorded B2B settlement for Receipt #${order.receiptNumber} (${order.customerName}) via ${method}.`,
+        `Recorded B2B settlement for Receipt #${order.receiptNumber}.`,
         orderId
       );
 
@@ -849,13 +1324,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         return { ok: false, error: 'Only the Owner can create B2B credit accounts.' };
       }
       const created: Customer = { ...customer, id: generateId('cust') };
-      const log = makeAudit(
-        user,
-        'ADD_CUSTOMER',
-        'customer',
-        `Added customer ${created.name} (${created.creditTerms}).`,
-        created.id
-      );
+      const log = makeAudit(user, 'ADD_CUSTOMER', 'customer', `Added B2B customer ${created.name}.`, created.id);
       set({ customers: [...state.customers, created], auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true, data: created };
@@ -867,17 +1336,8 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!user || !canRolePerform(user.role, 'b2b:manage_terms')) {
         return { ok: false, error: 'Only the Owner can modify B2B credit terms or custom prices.' };
       }
-      const existing = state.customers.find((c) => c.id === customerId);
-      if (!existing) return { ok: false, error: 'Customer not found.' };
-
       const updated = state.customers.map((c) => (c.id === customerId ? { ...c, ...patch } : c));
-      const log = makeAudit(
-        user,
-        'UPDATE_CUSTOMER',
-        'customer',
-        `Updated B2B profile/pricing for ${existing.name}.`,
-        customerId
-      );
+      const log = makeAudit(user, 'UPDATE_CUSTOMER', 'customer', `Updated B2B profile for ${customerId}.`, customerId);
       set({ customers: updated, auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true };
@@ -886,11 +1346,11 @@ export const usePosStore = create<PosStore>((set, get) => {
     addExpense: (input) => {
       const state = get();
       const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'shift:open_close')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can record daily expenses.' };
+      if (!user || !canRolePerform(user.role, 'reports:view_owner')) {
+        return { ok: false, error: 'Only the Owner can record operating expenses.' };
       }
       if (state.dailyLocks[input.date]) {
-        return { ok: false, error: `Date ${input.date} is locked by the Owner.` };
+        return { ok: false, error: `Date ${input.date} is locked.` };
       }
       const exp: DailyExpense = {
         ...input,
@@ -914,15 +1374,14 @@ export const usePosStore = create<PosStore>((set, get) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'shift:open_close')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can open shifts.' };
+        return { ok: false, error: 'Permission denied.' };
       }
-      const today = getTodayISO();
-      const hasOpen = state.shifts.some((s) => s.status === 'open');
-      if (hasOpen) return { ok: false, error: 'Close the current open shift before opening a new one.' };
-
+      if (state.shifts.some((s) => s.status === 'open')) {
+        return { ok: false, error: 'Close the active shift before opening a new one.' };
+      }
       const shift = {
         id: generateId('shift'),
-        date: today,
+        date: getTodayISO(),
         openedBy: user.name,
         openedAt: new Date().toISOString(),
         openingFloat,
@@ -930,13 +1389,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         bankDepositLogged: 0,
         status: 'open' as const,
       };
-      const log = makeAudit(
-        user,
-        'OPEN_SHIFT',
-        'shift',
-        `Opened shift with ${state.settings.currencySymbol}${openingFloat.toFixed(2)} opening float.`,
-        shift.id
-      );
+      const log = makeAudit(user, 'OPEN_SHIFT', 'shift', `Opened shift with ${state.settings.currencySymbol}${openingFloat.toFixed(2)}.`, shift.id);
       set({ shifts: [shift, ...state.shifts], auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true };
@@ -946,7 +1399,7 @@ export const usePosStore = create<PosStore>((set, get) => {
       const state = get();
       const user = state.currentUser;
       if (!user || !canRolePerform(user.role, 'shift:open_close')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can close shifts.' };
+        return { ok: false, error: 'Permission denied.' };
       }
       const target = state.shifts.find((s) => s.id === shiftId);
       if (!target || target.status === 'closed') return { ok: false, error: 'Open shift not found.' };
@@ -969,7 +1422,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         user,
         'CLOSE_SHIFT',
         'shift',
-        `Closed shift: Expected ${state.settings.currencySymbol}${target.expectedCash.toFixed(2)}, Actual ${state.settings.currencySymbol}${actualCash.toFixed(2)}, Variance ${variance >= 0 ? '+' : ''}${variance.toFixed(2)}, Bank Deposit ${state.settings.currencySymbol}${bankDepositLogged.toFixed(2)}.`,
+        `Closed shift: Expected ${target.expectedCash.toFixed(2)}, Actual ${actualCash.toFixed(2)}, Variance ${variance.toFixed(2)}.`,
         shiftId
       );
       set({ shifts: updated, auditLogs: [log, ...state.auditLogs] });
@@ -983,9 +1436,7 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!user || !canRolePerform(user.role, 'day:lock')) {
         return { ok: false, error: 'Only the Owner can lock daily records.' };
       }
-      if (state.dailyLocks[date]) {
-        return { ok: false, error: `${date} is already locked.` };
-      }
+      if (state.dailyLocks[date]) return { ok: false, error: `${date} is already locked.` };
 
       const summary = computeFinancialSummary(state.orders, state.payments, state.expenses, date, date);
       const lock = {
@@ -1000,14 +1451,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         notes: notes?.trim() || undefined,
       };
 
-      const log = makeAudit(
-        user,
-        'LOCK_DAY',
-        'daily_lock',
-        `Locked ${date}: Gross ${state.settings.currencySymbol}${summary.grossSales.toFixed(2)}, Net ${state.settings.currencySymbol}${summary.netIncome.toFixed(2)}, Items ${summary.totalItemsSold}.`,
-        date
-      );
-
+      const log = makeAudit(user, 'LOCK_DAY', 'daily_lock', `Locked daily records for ${date}.`, date);
       set({
         dailyLocks: { ...state.dailyLocks, [date]: lock },
         auditLogs: [log, ...state.auditLogs],
@@ -1016,50 +1460,22 @@ export const usePosStore = create<PosStore>((set, get) => {
       return { ok: true };
     },
 
-    upsertOnCallSchedule: (schedule) => {
-      const state = get();
-      const user = state.currentUser;
-      if (!user || !canRolePerform(user.role, 'users:manage_oncall')) {
-        return { ok: false, error: 'Only Owner or Staff Manager can manage On-Call schedules.' };
-      }
-
-      let updated: OnCallSchedule[];
-      if (schedule.id) {
-        updated = state.onCallSchedules.map((s) =>
-          s.id === schedule.id ? ({ ...schedule, id: schedule.id } as OnCallSchedule) : s
-        );
-      } else {
-        updated = [{ ...schedule, id: generateId('sch') }, ...state.onCallSchedules];
-      }
-
-      const targetUser = state.users.find((u) => u.id === schedule.userId);
-      const log = makeAudit(
-        user,
-        'SCHEDULE_ONCALL',
-        'on_call_schedule',
-        `Scheduled ${targetUser?.name ?? schedule.userId} for ${schedule.date} (${schedule.startTime}–${schedule.endTime}).`
-      );
-      set({ onCallSchedules: updated, auditLogs: [log, ...state.auditLogs] });
-      persist();
-      return { ok: true };
-    },
-
     updateSettings: (patch) => {
       const state = get();
       const user = state.currentUser;
-      if (!user || user.role !== 'owner') {
+      if (!user || !canRolePerform(user.role, 'settings:manage')) {
         return { ok: false, error: 'Only the Owner can modify system settings.' };
       }
       const next = { ...state.settings, ...patch };
-      const log = makeAudit(user, 'UPDATE_SETTINGS', 'settings', `Updated settings: ${JSON.stringify(patch)}`);
+      const log = makeAudit(user, 'UPDATE_SETTINGS', 'settings', `Updated system settings.`);
       set({ settings: next, auditLogs: [log, ...state.auditLogs] });
       persist();
       return { ok: true };
     },
 
-    resetDemoData: async () => {
-      const fresh = await resetPersistedState();
-      set({ ...fresh, currentUser: null });
+    resetDemoData: () => {
+      const fresh = resetPersistedState();
+      set({ ...fresh, currentUser: null, isOnline: true });
     },
   };
 });

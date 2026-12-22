@@ -2,30 +2,22 @@ import type { Order, PaymentRecord, PosStateData } from '@/types/pos';
 import { addDaysISO, getTodayISO } from './utils';
 
 export function createSeedState(today = getTodayISO()): PosStateData {
+  // Exactly 2 authorized human user accounts per v4.0
   const users: PosStateData['users'] = [
-    { id: 'u_owner', name: 'Felix Ignacio', role: 'owner', pin: '1111', active: true },
-    { id: 'u_mgr', name: 'Maria Santos', role: 'manager', pin: '2222', active: true },
-    { id: 'u_asst', name: 'Carlo Reyes', role: 'assistant', pin: '3333', active: true },
-    { id: 'u_oc1', name: 'Benjie Cruz', role: 'on_call', pin: '4444', active: true },
-    { id: 'u_oc2', name: 'Tina Lopez', role: 'on_call', pin: '5555', active: true },
-    { id: 'u_drv', name: 'Rico Dalisay', role: 'driver', pin: '6666', active: true },
-  ];
-
-  const onCallSchedules: PosStateData['onCallSchedules'] = [
     {
-      id: 'sch_1',
-      userId: 'u_oc1',
-      date: today,
-      startTime: '00:00',
-      endTime: '23:59',
+      id: 'u_owner',
+      name: 'Felix Ignacio',
+      username: 'owner@fimarketing.ph',
+      password: 'owner123',
+      role: 'owner',
       active: true,
     },
     {
-      id: 'sch_2',
-      userId: 'u_oc2',
-      date: addDaysISO(today, -1),
-      startTime: '08:00',
-      endTime: '17:00',
+      id: 'u_staff',
+      name: 'Maria Santos',
+      username: 'staff@fimarketing.ph',
+      password: 'staff123',
+      role: 'staff_manager',
       active: true,
     },
   ];
@@ -44,6 +36,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: true,
       vatExempt: true,
       trackCylinderSpace: true,
+      status: 'active',
       maxFullCapacity: 24,
       currentFullQty: 24,
       maxEmptyCapacity: 24,
@@ -64,12 +57,34 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: false,
       vatExempt: false,
       trackCylinderSpace: true,
+      status: 'active',
       maxFullCapacity: 24,
       currentFullQty: 5,
       maxEmptyCapacity: 24,
       currentEmptyQty: 0,
       onTruckQty: 14,
       withCustomerQty: 2,
+    },
+    {
+      id: 'p_cyl_gen',
+      sku: 'CYL-50L',
+      name: 'Cylinder (New / Empty Unit)',
+      category: 'cylinder_unit',
+      unitLabel: '50L Unit',
+      costPrice: 4200,
+      sellPrice: 5800,
+      depositPrice: 5800,
+      rentalPrice: 150,
+      isMedicalGrade: false,
+      vatExempt: false,
+      trackCylinderSpace: true,
+      status: 'active',
+      maxFullCapacity: 15,
+      currentFullQty: 9,
+      maxEmptyCapacity: 15,
+      currentEmptyQty: 6,
+      onTruckQty: 0,
+      withCustomerQty: 0,
     },
     {
       id: 'p_n2',
@@ -84,6 +99,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: false,
       vatExempt: false,
       trackCylinderSpace: true,
+      status: 'active',
       maxFullCapacity: 20,
       currentFullQty: 14,
       maxEmptyCapacity: 20,
@@ -104,6 +120,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: false,
       vatExempt: false,
       trackCylinderSpace: true,
+      status: 'active',
       maxFullCapacity: 16,
       currentFullQty: 10,
       maxEmptyCapacity: 16,
@@ -124,6 +141,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: false,
       vatExempt: false,
       trackCylinderSpace: true,
+      status: 'active',
       maxFullCapacity: 18,
       currentFullQty: 12,
       maxEmptyCapacity: 18,
@@ -132,29 +150,9 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       withCustomerQty: 0,
     },
     {
-      id: 'p_cyl_gen',
-      sku: 'CYL-UNIT',
-      name: 'Cylinder (Generic / Unit)',
-      category: 'cylinder_unit',
-      unitLabel: 'Unit',
-      costPrice: 4200,
-      sellPrice: 5800,
-      depositPrice: 5800,
-      rentalPrice: 150,
-      isMedicalGrade: false,
-      vatExempt: false,
-      trackCylinderSpace: true,
-      maxFullCapacity: 0,
-      currentFullQty: 0,
-      maxEmptyCapacity: 0,
-      currentEmptyQty: 0,
-      onTruckQty: 0,
-      withCustomerQty: 0,
-    },
-    {
       id: 'p_reg_med',
       sku: 'ACC-REG-MED',
-      name: 'Medical O2 Regulator + Humidifier',
+      name: 'Medical O2 Regulator',
       category: 'accessory',
       unitLabel: 'Set',
       costPrice: 1150,
@@ -164,26 +162,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       isMedicalGrade: true,
       vatExempt: true,
       trackCylinderSpace: false,
-      maxFullCapacity: 0,
-      currentFullQty: 0,
-      maxEmptyCapacity: 0,
-      currentEmptyQty: 0,
-      onTruckQty: 0,
-      withCustomerQty: 0,
-    },
-    {
-      id: 'p_reg_ind',
-      sku: 'ACC-REG-IND',
-      name: 'Heavy-Duty Welding Regulator',
-      category: 'accessory',
-      unitLabel: 'Unit',
-      costPrice: 950,
-      sellPrice: 1550,
-      depositPrice: 1550,
-      rentalPrice: 0,
-      isMedicalGrade: false,
-      vatExempt: false,
-      trackCylinderSpace: false,
+      status: 'active',
       maxFullCapacity: 0,
       currentFullQty: 0,
       maxEmptyCapacity: 0,
@@ -207,11 +186,11 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     },
     {
       id: 'c_hosp_1',
-      name: "St. Jude Regional Medical Center",
+      name: 'St. Jude Regional Medical Center',
       type: 'hospital',
       contactPerson: 'Engr. Lorna Velasco',
       phone: '0917-555-0142',
-      address: '120 National Hwy, North District',
+      address: '120 National Hwy, Quezon City',
       creditTerms: 'net_30',
       creditLimit: 250000,
       customPrices: { p_med_o2: 690, p_reg_med: 1700 },
@@ -223,7 +202,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       type: 'clinic',
       contactPerson: 'Dr. Paolo Mendoza',
       phone: '0918-555-0198',
-      address: '45 Rizal Ave, Downtown',
+      address: '45 Rizal Ave, Manila',
       creditTerms: 'net_15',
       creditLimit: 90000,
       customPrices: { p_med_o2: 710 },
@@ -235,27 +214,15 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       type: 'factory',
       contactPerson: 'Foreman Jun Bautista',
       phone: '0917-555-0277',
-      address: 'Industrial Park Lot 8, East Zone',
+      address: 'Industrial Park Lot 8, Pasig',
       creditTerms: 'net_30',
       creditLimit: 180000,
       customPrices: { p_ind_o2: 600, p_co2: 870, p_n2: 830 },
       scheduledWeeklyOrder: { p_ind_o2: 18, p_co2: 8, p_n2: 6 },
     },
-    {
-      id: 'c_biz_1',
-      name: 'Valley Cold Storage & Foods',
-      type: 'business',
-      contactPerson: 'Ms. Grace Villanueva',
-      phone: '0920-555-0311',
-      address: '88 Commerce Blvd, South Pier',
-      creditTerms: 'net_15',
-      creditLimit: 120000,
-      customPrices: { p_lpg: 3720, p_co2: 890 },
-      scheduledWeeklyOrder: { p_lpg: 8, p_co2: 4 },
-    },
   ];
 
-  // Generate 20 days of historical orders for Owner Dashboard & Forecasting
+  // Historical orders (20 days)
   const orders: Order[] = [];
   const payments: PaymentRecord[] = [];
   let seq = 1001;
@@ -264,7 +231,6 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     const date = addDaysISO(today, -offset);
     const isWeekday = (20 - offset) % 7 !== 0;
 
-    // 1. Walk-in counter order
     const medQty = isWeekday ? 4 + (offset % 3) : 2;
     const indQty = isWeekday ? 3 + (offset % 4) : 1;
     const walkSubtotal = medQty * 750 + indQty * 640;
@@ -277,7 +243,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       receiptNumber: seq,
       date,
       createdAt: `${date}T10:15:00`,
-      createdBy: 'u_asst',
+      createdBy: 'u_staff',
       customerId: 'c_walkin',
       customerName: 'Walk-In Customer',
       channel: 'counter',
@@ -323,14 +289,13 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       cashTendered: Math.ceil(walkGrand / 100) * 100,
       changeDue: Number((Math.ceil(walkGrand / 100) * 100 - walkGrand).toFixed(2)),
       verificationStatus: 'verified',
-      verifiedBy: 'u_mgr',
+      verifiedBy: 'u_owner',
       verifiedAt: `${date}T10:15:00`,
       createdAt: `${date}T10:15:00`,
-      createdBy: 'u_asst',
+      createdBy: 'u_staff',
     });
     seq++;
 
-    // 2. B2B delivery order every 2 days
     if (offset % 2 === 0) {
       const isHospital = offset % 4 === 0;
       const cust = isHospital ? customers[1] : customers[3];
@@ -351,7 +316,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
         receiptNumber: seq,
         date,
         createdAt: `${date}T14:30:00`,
-        createdBy: 'u_mgr',
+        createdBy: 'u_staff',
         customerId: cust.id,
         customerName: cust.name,
         channel: 'delivery',
@@ -391,24 +356,24 @@ export function createSeedState(today = getTodayISO()): PosStateData {
           verifiedBy: 'u_owner',
           verifiedAt: `${date}T17:10:00`,
           createdAt: `${date}T14:30:00`,
-          createdBy: 'u_mgr',
+          createdBy: 'u_staff',
         });
       }
       seq++;
     }
   }
 
-  // Add 1 pending bank transfer from today for Owner/Manager verification queue
+  // Pending bank transfer for Owner verification
   const pendingOrderId = `ord_seed_${seq}`;
   orders.push({
     id: pendingOrderId,
     receiptNumber: seq,
     date: today,
     createdAt: `${today}T09:20:00`,
-    createdBy: 'u_asst',
+    createdBy: 'u_staff',
     customerId: 'c_clinic_1',
     customerName: 'Metro Care Polyclinic',
-    channel: 'counter',
+    channel: 'phone',
     items: [
       {
         productId: 'p_med_o2',
@@ -438,49 +403,44 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     method: 'bank_transfer',
     amount: 2840,
     referenceNo: 'GCASH-88349210',
-    proofNote: 'Screenshot sent via Viber — awaiting Owner/Manager confirmation',
+    proofNote: 'Screenshot received via Viber. Awaiting Owner verification.',
     verificationStatus: 'pending',
     createdAt: `${today}T09:20:00`,
-    createdBy: 'u_asst',
+    createdBy: 'u_staff',
   });
   seq++;
 
-  const expenses: PosStateData['expenses'] = [
+  const nowIso = new Date().toISOString();
+  const trucks: PosStateData['trucks'] = [
     {
-      id: 'exp_1',
-      date: addDaysISO(today, -1),
-      category: 'truck_fuel',
-      description: 'Diesel refill for Delivery Truck (ABC-4821)',
-      amount: 1850,
-      recordedBy: 'u_mgr',
-      createdAt: `${addDaysISO(today, -1)}T16:40:00`,
+      id: 'trk_1',
+      plateNumber: 'ABC-4821',
+      label: 'Isuzu Elf Delivery Truck #1',
+      trackerId: 'GPS-FI-001',
+      driverLabel: 'Rico Dalisay (Truck Driver)',
+      active: true,
+    },
+  ];
+
+  // Live GPS breadcrumbs around Metro Manila (Depot -> Pasig Industrial Park)
+  const gpsLocations: PosStateData['gpsLocations'] = [
+    {
+      id: 'gps_1',
+      truckId: 'trk_1',
+      lat: 14.6185,
+      lng: 121.0321,
+      speedKph: 36,
+      headingLabel: 'Eastbound along Ortigas Ave',
+      timestamp: new Date(Date.now() - 12 * 60000).toISOString(),
     },
     {
-      id: 'exp_2',
-      date: addDaysISO(today, -1),
-      category: 'wages_on_call',
-      description: 'On-Call Staff shift pay (Benjie Cruz)',
-      amount: 750,
-      recordedBy: 'u_mgr',
-      createdAt: `${addDaysISO(today, -1)}T17:00:00`,
-    },
-    {
-      id: 'exp_3',
-      date: addDaysISO(today, -4),
-      category: 'truck_repairs',
-      description: 'Rear brake pad replacement & tire check',
-      amount: 2400,
-      recordedBy: 'u_owner',
-      createdAt: `${addDaysISO(today, -4)}T15:10:00`,
-    },
-    {
-      id: 'exp_4',
-      date: today,
-      category: 'truck_fuel',
-      description: 'Morning diesel top-up',
-      amount: 1200,
-      recordedBy: 'u_mgr',
-      createdAt: `${today}T07:45:00`,
+      id: 'gps_2',
+      truckId: 'trk_1',
+      lat: 14.5992,
+      lng: 121.0554,
+      speedKph: 28,
+      headingLabel: 'Approaching Pasig Industrial Park',
+      timestamp: new Date(Date.now() - 2 * 60000).toISOString(),
     },
   ];
 
@@ -488,13 +448,13 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     {
       id: 'trip_today_1',
       date: today,
-      driverId: 'u_drv',
-      driverName: 'Rico Dalisay',
+      truckId: 'trk_1',
       truckPlate: 'ABC-4821',
-      loadedFull: {
-        p_ind_o2: 14,
-        p_med_o2: 6,
-      },
+      driverName: 'Rico Dalisay',
+      destinationName: 'Apex Steel & Fabrication Corp.',
+      destinationLat: 14.5868,
+      destinationLng: 121.0742,
+      loadedFull: { p_ind_o2: 14, p_med_o2: 6 },
       stops: [
         {
           id: 'stop_1',
@@ -507,12 +467,137 @@ export function createSeedState(today = getTodayISO()): PosStateData {
           paymentAmount: 5376,
           proofNote: 'Delivery Receipt #DR-2041 signed at gate',
           recordedAt: `${today}T10:05:00`,
-          recordedBy: 'u_drv',
+          recordedBy: 'u_staff',
         },
       ],
       status: 'in_transit',
       createdAt: `${today}T07:30:00`,
-      createdBy: 'u_mgr',
+      createdBy: 'u_owner',
+    },
+  ];
+
+  const callLogs: PosStateData['callLogs'] = [
+    {
+      id: 'call_1',
+      timestamp: new Date(Date.now() - 25 * 60000).toISOString(),
+      callerName: 'Engr. Lorna Velasco (St. Jude Medical)',
+      phone: '0917-555-0142',
+      customerId: 'c_hosp_1',
+      handledBy: 'Maria Santos',
+      direction: 'incoming',
+      status: 'follow_up',
+      requestedItems: '10x Medical Oxygen 50L refill for afternoon run',
+      notes: 'Requested delivery before 4:00 PM at ER oxygen bay.',
+    },
+    {
+      id: 'call_2',
+      timestamp: new Date(Date.now() - 55 * 60000).toISOString(),
+      callerName: 'Unknown Clinic Inquiry',
+      phone: '0919-555-0881',
+      handledBy: 'Missed Call',
+      direction: 'incoming',
+      status: 'missed',
+      requestedItems: 'Callback needed',
+      notes: 'Missed during morning truck load-out.',
+    },
+  ];
+
+  const notifications: PosStateData['notifications'] = [
+    {
+      id: 'notif_1',
+      timestamp: `${today}T09:20:00`,
+      senderName: 'Maria Santos',
+      senderRole: 'staff_manager',
+      recipientRole: 'owner',
+      type: 'sale',
+      title: `New Sale Confirmed: Receipt #${seq - 1}`,
+      message: 'Metro Care Polyclinic: 4x Medical Oxygen (₱2,840.00, Bank Transfer Pending).',
+      read: false,
+      entityId: pendingOrderId,
+    },
+    {
+      id: 'notif_2',
+      timestamp: `${today}T08:10:00`,
+      senderName: 'System Alert',
+      senderRole: 'system',
+      recipientRole: 'owner',
+      type: 'stock_alert',
+      title: 'Low Full Stock: Industrial Oxygen',
+      message: 'Industrial Oxygen full stock is down to 5 / 24 (14 on truck, 3 unaccounted).',
+      read: false,
+      entityId: 'p_ind_o2',
+    },
+    {
+      id: 'notif_3',
+      timestamp: `${today}T08:00:00`,
+      senderName: 'Felix Ignacio',
+      senderRole: 'owner',
+      recipientRole: 'staff_manager',
+      type: 'owner_notice',
+      title: 'Priority Afternoon Hospital Run',
+      message: 'Please prioritize St. Jude Medical Center medical oxygen order once truck ABC-4821 returns.',
+      read: false,
+    },
+  ];
+
+  const stockAdjustmentRequests: PosStateData['stockAdjustmentRequests'] = [
+    {
+      id: 'adj_1',
+      productId: 'p_ind_o2',
+      productName: 'Industrial Oxygen',
+      requestedBy: 'Maria Santos',
+      requestedAt: `${today}T08:45:00`,
+      currentFullQty: 5,
+      proposedFullQty: 5,
+      currentEmptyQty: 0,
+      proposedEmptyQty: 3,
+      reason: 'Found 3 empty Industrial O2 cylinders behind rear loading rack.',
+      status: 'pending',
+    },
+  ];
+
+  const stockMovements: PosStateData['stockMovements'] = [
+    {
+      id: 'mov_1',
+      timestamp: `${today}T07:35:00`,
+      productId: 'p_ind_o2',
+      productName: 'Industrial Oxygen',
+      movementType: 'truck_load',
+      fullDelta: -14,
+      emptyDelta: 0,
+      source: 'Morning Dispatch ABC-4821',
+      referenceId: 'trip_today_1',
+      recordedBy: 'Maria Santos',
+    },
+  ];
+
+  const expenses: PosStateData['expenses'] = [
+    {
+      id: 'exp_1',
+      date: addDaysISO(today, -1),
+      category: 'truck_fuel',
+      description: 'Diesel refill for Delivery Truck (ABC-4821)',
+      amount: 1850,
+      recordedBy: 'Felix Ignacio',
+      createdAt: `${addDaysISO(today, -1)}T16:40:00`,
+    },
+    {
+      id: 'exp_2',
+      date: addDaysISO(today, -4),
+      category: 'truck_repairs',
+      description: 'Rear brake pad replacement & tire check',
+      amount: 2400,
+      recordedBy: 'Felix Ignacio',
+      createdAt: `${addDaysISO(today, -4)}T15:10:00`,
+    },
+    {
+      id: 'exp_3',
+      date: today,
+      category: 'truck_fuel',
+      description: 'Morning diesel top-up',
+      amount: 1200,
+      recordedBy: 'Felix Ignacio',
+      createdAt: `${today}T07:45:00`,
     },
   ];
 
@@ -526,7 +611,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
       batchLotNo: 'MEDO2-2026-1219A',
       hydroTestExpiry: '2029-12-01',
       supplier: 'Luzon Cryogenic Gas Plant',
-      recordedBy: 'u_mgr',
+      recordedBy: 'Felix Ignacio',
       createdAt: `${addDaysISO(today, -2)}T08:15:00`,
     },
   ];
@@ -573,45 +658,40 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     },
     {
       id: 'aud_2',
-      timestamp: `${today}T07:30:00`,
-      userId: 'u_mgr',
+      timestamp: nowIso,
+      userId: 'u_staff',
       userName: 'Maria Santos',
-      role: 'manager',
+      role: 'staff_manager',
       action: 'OPEN_SHIFT',
       entityType: 'shift',
       entityId: 'shift_today',
-      details: 'Opened morning shift with ₱5,000.00 float.',
-    },
-    {
-      id: 'aud_3',
-      timestamp: `${today}T07:35:00`,
-      userId: 'u_mgr',
-      userName: 'Maria Santos',
-      role: 'manager',
-      action: 'LOAD_TRUCK',
-      entityType: 'delivery_trip',
-      entityId: 'trip_today_1',
-      details: 'Morning truck load recorded for Rico Dalisay (ABC-4821): 14 Industrial O2, 6 Medical O2.',
+      details: 'Opened morning POS shift with ₱5,000.00 float.',
     },
   ];
 
   return {
     users,
-    onCallSchedules,
     shifts,
     products,
+    stockMovements,
+    stockAdjustmentRequests,
     customers,
     orders,
+    offlineQueue: [],
     payments,
+    trucks,
+    gpsLocations,
     deliveries,
     batches,
+    callLogs,
+    notifications,
     expenses,
     dailyLocks,
     auditLogs,
     receiptSeq: seq,
     settings: {
-      companyName: 'F.I Marketing Gas & Delivery',
-      branchAddress: 'Industrial & Medical Gas Depot — Main Branch',
+      companyName: 'F.I Marketing / Gas Retailing',
+      branchAddress: 'Industrial & Medical Gas Depot, Main Branch',
       currencySymbol: '₱',
       vatRate: 0.12,
       vatEnabled: true,
