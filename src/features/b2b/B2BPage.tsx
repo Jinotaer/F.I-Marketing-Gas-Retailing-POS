@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { CreditTerms, Customer, PaymentMethod } from '@/types/pos';
+import type { CreditTerms, Customer, Order, PaymentMethod } from '@/types/pos';
 import { usePosStore } from '@/store/usePosStore';
 import { canRolePerform, computeArAging } from '@/lib/domain';
 import { addDaysISO, exportToCsv, formatCurrency, getTodayISO } from '@/lib/utils';
@@ -67,6 +67,10 @@ function resolveContactRole(c: Customer): 'customer' | 'supplier' | 'both' {
   return c.type === 'supplier' ? 'supplier' : 'customer';
 }
 
+function outstanding(order: Order) {
+  return Math.max(0, Number((order.grandTotal - (order.amountPaid ?? 0)).toFixed(2)));
+}
+
 export function B2BPage() {
   const {
     customers,
@@ -90,6 +94,17 @@ export function B2BPage() {
     key: 'name',
     dir: 'asc',
   });
+
+  const [paymentOrderId, setPaymentOrderId] = React.useState<string | null>(null);
+  const [amountText, setAmountText] = React.useState('');
+  const [method, setMethod] = React.useState<Exclude<PaymentMethod, 'credit'>>('cash');
+  const [reference, setReference] = React.useState('');
+  const [paymentError, setPaymentError] = React.useState('');
+  const paymentOrder = orders.find((order) => order.id === paymentOrderId);
+  const balance = paymentOrder ? outstanding(paymentOrder) : 0;
+  const validFormat = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(amountText.trim());
+  const amount = validFormat ? Number(amountText.replace(/,/g, '')) : 0;
+  const validAmount = amount > 0 && amount <= balance;
 
   const [statementCustomer, setStatementCustomer] = React.useState<Customer | null>(null);
   const [showAddModal, setShowAddModal] = React.useState(false);
@@ -120,9 +135,9 @@ export function B2BPage() {
   const openReceivables = React.useMemo(
     () =>
       orders
-        .filter((o) => o.status === 'completed' && o.grandTotal - (o.amountPaid ?? 0) > 0.01)
+        .filter((o) => o.status === 'completed' && outstanding(o) > 0)
         .map((o) => {
-          const remaining = Number(Math.max(0, o.grandTotal - (o.amountPaid ?? 0)).toFixed(2));
+          const remaining = outstanding(o);
           const dueIso = o.dueDate ?? addDaysISO(o.date, 30);
           const daysPastDue = Math.floor(
             (new Date(`${todayIso}T00:00:00`).getTime() - new Date(`${dueIso}T00:00:00`).getTime()) /
@@ -137,14 +152,14 @@ export function B2BPage() {
     (custId: string) => {
       const custOrders = orders.filter((o) => o.customerId === custId && o.status === 'completed');
       const totalBilled = custOrders.reduce((s, o) => s + o.grandTotal, 0);
-      const unpaidOrders = custOrders.filter((o) => o.paymentStatus === 'unpaid_credit');
-      const unpaidBalance = unpaidOrders.reduce((s, o) => s + o.grandTotal, 0);
-      const pendingBalance = custOrders
-        .filter((o) => o.paymentStatus === 'pending_verification')
-        .reduce((s, o) => s + o.grandTotal, 0);
+      const unpaidOrders = custOrders.filter((o) => outstanding(o) > 0);
+      const unpaidBalance = unpaidOrders.reduce((s, o) => s + outstanding(o), 0);
+      const pendingBalance = payments
+        .filter((p) => p.verificationStatus === 'pending' && custOrders.some((o) => o.id === p.orderId))
+        .reduce((s, p) => s + p.amount, 0);
       return { custOrders, unpaidOrders, totalBilled, unpaidBalance, pendingBalance };
     },
-    [orders]
+    [orders, payments]
   );
 
   const filterAttributes: FilterAttributeDef[] = React.useMemo(
@@ -223,28 +238,39 @@ export function B2BPage() {
     }
   };
 
-  const handleSettleOrder = (orderId: string, maxRemaining?: number) => {
-    const amtStr = window.prompt(
-      `Enter payment amount (${settings.currencySymbol}) — leave as full balance or enter partial payment:`,
-      maxRemaining !== undefined ? maxRemaining.toFixed(2) : ''
-    );
-    if (amtStr === null) return;
-    const parsedAmt = Number(amtStr.replace(/,/g, '').trim());
-    const ref = window.prompt('Enter bank transfer / GCash / check / cash receipt reference number (optional):');
-    if (ref === null) return;
-    const method: Exclude<PaymentMethod, 'credit'> = ref.trim() ? 'bank_transfer' : 'cash';
-    const res = settleCreditOrder({
-      orderId,
+  const openPayment = (orderId: string) => {
+    setPaymentOrderId(orderId);
+    setAmountText('');
+    setMethod('cash');
+    setReference('');
+    setPaymentError('');
+    setNotice(null);
+  };
+
+  const handlePayment = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!paymentOrder) return;
+    if (!validAmount) {
+      setPaymentError('Enter an amount above zero and up to the balance, with at most two decimal places.');
+      return;
+    }
+    const result = settleCreditOrder({
+      orderId: paymentOrder.id,
       method,
-      amount: Number.isFinite(parsedAmt) && parsedAmt > 0 ? parsedAmt : undefined,
-      referenceNo: ref.trim() || undefined,
+      amount,
+      referenceNo: reference.trim() || undefined,
       proofNote: 'Settled from AR / Monthly Statement',
     });
-    if (!res.ok) {
-      setNotice({ type: 'error', text: res.error ?? 'Settlement failed' });
-    } else {
-      setNotice({ type: 'success', text: 'Credit payment recorded and balance updated.' });
+    if (!result.ok) {
+      setPaymentError(result.error ?? 'Payment failed. Try again.');
+      return;
     }
+    const remaining = formatCurrency(balance - amount, settings.currencySymbol);
+    setNotice({
+      type: 'success',
+      text: `Payment recorded for invoice #${paymentOrder.receiptNumber}. Remaining balance ${remaining}.`,
+    });
+    setPaymentOrderId(null);
   };
 
   const openAddModal = () => {
@@ -645,7 +671,7 @@ export function B2BPage() {
                         {canVerify && (
                           <button
                             type="button"
-                            onClick={() => handleSettleOrder(order.id, remaining)}
+                            onClick={() => openPayment(order.id)}
                             className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
                           >
                             Record Payment
@@ -825,11 +851,11 @@ export function B2BPage() {
                           />
                         </TableCell>
                         <TableCell className="text-right">
-                          {o.paymentStatus === 'unpaid_credit' && canVerify && (
+                          {outstanding(o) > 0 && canVerify && (
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => handleSettleOrder(o.id)}
+                              onClick={() => openPayment(o.id)}
                             >
                               Record Payment
                             </Button>
@@ -853,6 +879,69 @@ export function B2BPage() {
             );
           })()}
       </Dialog>
+
+      {paymentOrder && (
+        <Dialog
+          open
+          title={`Record payment · #${paymentOrder.receiptNumber}`}
+          description={paymentOrder.customerName}
+          onOpenChange={() => setPaymentOrderId(null)}
+        >
+          <form onSubmit={handlePayment} className="space-y-4 text-sm">
+            <div className="flex justify-between rounded-lg bg-muted p-3">
+              <span>Outstanding balance</span>
+              <strong>{formatCurrency(balance, settings.currencySymbol)}</strong>
+            </div>
+            <div>
+              <label htmlFor="invoice-amount" className="font-medium">Amount received</label>
+              <div className="mt-1 flex flex-wrap gap-2">
+                <Input
+                  id="invoice-amount"
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  value={amountText}
+                  aria-invalid={Boolean(paymentError)}
+                  className="min-w-28 flex-1"
+                  onChange={(e) => {
+                    setAmountText(e.target.value);
+                    setPaymentError('');
+                  }}
+                />
+                <Button type="button" variant="outline" onClick={() => {
+                  setAmountText(balance.toFixed(2));
+                  setPaymentError('');
+                }}>
+                  Pay full balance
+                </Button>
+              </div>
+            </div>
+            <label className="block font-medium">
+              Payment method
+              <Select className="mt-1" value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
+                <option value="cash">Cash</option>
+                <option value="card">Card</option>
+                <option value="bank_transfer">Bank transfer</option>
+                <option value="gcash">GCash</option>
+                <option value="maya">Maya</option>
+                <option value="check">Check</option>
+              </Select>
+            </label>
+            <label className="block font-medium">
+              Reference number (optional)
+              <Input className="mt-1" value={reference} onChange={(e) => setReference(e.target.value)} />
+            </label>
+            {paymentError && <Alert variant="destructive">{paymentError}</Alert>}
+            <div className="flex justify-between" aria-live="polite">
+              Balance after payment
+              <strong>{validAmount ? formatCurrency(balance - amount, settings.currencySymbol) : '—'}</strong>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setPaymentOrderId(null)}>Cancel</Button>
+              <Button type="submit">Confirm payment</Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
 
       {/* GrowNegosyo-style Add / Edit Contact Modal */}
       <Dialog

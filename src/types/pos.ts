@@ -283,6 +283,7 @@ export interface PaymentRecord {
   receiptNumber: number;
   customerId: string;
   method: PaymentMethod;
+  accountId?: string;
   amount: number;
   cashTendered?: number;
   changeDue?: number;
@@ -312,6 +313,7 @@ export interface Order {
   vatAmount: number;
   grandTotal: number;
   amountPaid: number;
+  draftPartialAmount?: number;
   paymentMethod: PaymentMethod;
   paymentStatus: 'paid' | 'partially_paid' | 'pending_verification' | 'unpaid_credit';
   splitPayments?: SplitPaymentEntry[];
@@ -326,20 +328,36 @@ export interface Order {
   linkedCallId?: string;
 }
 
-export interface OfflineQueuedOrder {
-  clientSubmissionId: string;
-  queuedAt: string;
+export interface CreateOrderInput {
+  clientSubmissionId?: string;
+  resumingDraftId?: string;
   customerId: string;
-  customerName: string;
+  customerNameOverride?: string;
   channel: OrderChannel;
   items: OrderItem[];
   discount: number;
   paymentMethod: PaymentMethod;
+  splitPayments?: SplitPaymentEntry[];
+  partialAmountPaid?: number;
+  purchaseOrder?: PurchaseOrderInfo;
+  discountInfo?: DiscountInfo;
+  dueDate?: string;
+  pendingApproval?: boolean;
+  approvalReason?: string;
   cashTendered?: number;
   referenceNo?: string;
   proofNote?: string;
-  estimatedTotal: number;
+  tripId?: string;
   linkedCallId?: string;
+  asDraft?: boolean;
+  accountId?: string;
+}
+
+export interface OfflineQueuedOrder extends CreateOrderInput {
+  clientSubmissionId: string;
+  queuedAt: string;
+  customerName: string;
+  estimatedTotal: number;
 }
 
 export interface Truck {
@@ -390,7 +408,7 @@ export interface DeliveryTrip {
   stops: DeliveryStop[];
   returnedFullActual?: Record<string, number>;
   returnedEmptyActual?: Record<string, number>;
-  status: 'pending' | 'dispatched' | 'in_transit' | 'reconciled' | 'cancelled';
+  status: 'pending' | 'dispatched' | 'in_transit' | 'completed' | 'reconciled' | 'cancelled';
   createdAt: string;
   createdBy: string;
   reconciledAt?: string;

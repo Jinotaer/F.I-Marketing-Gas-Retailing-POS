@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { AlertTriangle, CheckCircle2, ClipboardCheck, MapPin, Plus, Truck } from 'lucide-react';
-import type { PaymentMethod } from '@/types/pos';
+import type { DeliveryTrip, PaymentMethod } from '@/types/pos';
 import { usePosStore } from '@/store/usePosStore';
 import { canRolePerform, reconcileDeliveryTrip } from '@/lib/domain';
 import { formatCurrency } from '@/lib/utils';
@@ -70,7 +70,21 @@ export function DeliveryPage() {
   const canReconcile = currentUser ? canRolePerform(currentUser.role, 'delivery:reconcile') : false;
   const canViewGps = currentUser ? canRolePerform(currentUser.role, 'gps:view_map') : false;
 
+  const [reviewOpen, setReviewOpen] = React.useState(false);
+  const tripOpen = activeTrip && !['completed', 'reconciled', 'cancelled'].includes(activeTrip.status);
+  const finalized = activeTrip?.status === 'reconciled';
   const reconciliationRows = activeTrip ? reconcileDeliveryTrip(activeTrip, products) : [];
+
+  const countsReady = reconciliationRows.length > 0 && reconciliationRows.every(({ productId }) =>
+    [retFull[productId], retEmpty[productId]].every((count) => Number.isSafeInteger(count) && count >= 0)
+  );
+
+  const selectTrip = (id: string) => {
+    setSelectedTripId(id);
+    setRetFull({});
+    setRetEmpty({});
+    setReviewOpen(false);
+  };
 
   const handleDispatchTrip = (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,7 +101,7 @@ export function DeliveryPage() {
       setNotice({ type: 'success', text: `Dispatched delivery trip to ${destinationName}.` });
       setLoadCounts({});
       setShowDispatchModal(false);
-      if (res.data) setSelectedTripId(res.data.id);
+      if (res.data) selectTrip(res.data.id);
     }
   };
 
@@ -122,19 +136,14 @@ export function DeliveryPage() {
 
   const handleReconcile = () => {
     if (!activeTrip) return;
-    const fullMap: Record<string, number> = {};
-    const emptyMap: Record<string, number> = {};
-    for (const row of reconciliationRows) {
-      fullMap[row.productId] = retFull[row.productId] ?? row.expectedFullLeft;
-      emptyMap[row.productId] = retEmpty[row.productId] ?? row.pickedUpEmpty;
-    }
-    const res = reconcileTrip(activeTrip.id, fullMap, emptyMap);
+    const res = reconcileTrip(activeTrip.id, retFull, retEmpty);
+    setReviewOpen(false);
     if (!res.ok) {
       setNotice({ type: 'error', text: res.error ?? 'Reconciliation failed' });
     } else {
       setNotice({
         type: 'success',
-        text: `Trip ${activeTrip.truckPlate} reconciled without double-deducting inventory.`,
+        text: `Trip ${activeTrip.truckPlate} reconciled. Inventory updated.`,
       });
     }
   };
@@ -152,14 +161,14 @@ export function DeliveryPage() {
               : 'Record delivery drop-offs, empty cylinder pickups, and customer signatures from the truck sheet.'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canDispatch && (
             <Button variant="outline" size="sm" onClick={() => setShowDispatchModal(true)}>
               <Truck className="h-4 w-4" />
               Dispatch Truck
             </Button>
           )}
-          {activeTrip && activeTrip.status !== 'reconciled' && canRecordStop && (
+          {tripOpen && canRecordStop && (
             <Button size="sm" onClick={() => setShowStopModal(true)}>
               <Plus className="h-4 w-4" />
               Record Delivery Stop
@@ -212,7 +221,7 @@ export function DeliveryPage() {
               truck={primaryTruck}
               gpsHistory={truckGpsHistory}
               activeTrip={
-                activeTrip?.truckId === primaryTruck.id && activeTrip?.status !== 'reconciled'
+                tripOpen && activeTrip.truckId === primaryTruck.id
                   ? activeTrip
                   : undefined
               }
@@ -246,8 +255,11 @@ export function DeliveryPage() {
         <span className="text-sm font-medium text-muted-foreground">Trip Sheet:</span>
         <Select
           value={activeTrip?.id ?? ''}
-          onChange={(e) => setSelectedTripId(e.target.value)}
-          className="w-80"
+          onChange={(e) => {
+            selectTrip(e.target.value);
+            setNotice(null);
+          }}
+          className="w-full sm:w-80"
           aria-label="Select delivery trip"
         >
           {deliveries.map((t) => (
@@ -260,17 +272,28 @@ export function DeliveryPage() {
           <Select
             aria-label="Delivery trip status"
             value={activeTrip.status}
+            disabled={finalized}
             onChange={(e) => {
-              const st = e.target.value as 'pending' | 'dispatched' | 'in_transit' | 'reconciled' | 'cancelled';
-              updateDeliveryStatus(activeTrip.id, st);
-              setNotice({ type: 'success', text: `Trip status updated to ${st.replace('_', ' ').toUpperCase()}.` });
+              const status = e.target.value as DeliveryTrip['status'];
+              const result = updateDeliveryStatus(activeTrip.id, status);
+              if (!result.ok) {
+                setNotice({ type: 'error', text: result.error ?? 'Could not update trip.' });
+                return;
+              }
+              setNotice({
+                type: 'success',
+                text: status === 'completed'
+                  ? 'Trip completed. Return counts still need review.'
+                  : `Trip status updated to ${status.replace('_', ' ')}.`,
+              });
             }}
             className="h-9 w-44 text-xs font-medium"
           >
             <option value="pending">Pending</option>
             <option value="dispatched">Dispatched</option>
             <option value="in_transit">Ongoing (In Transit)</option>
-            <option value="reconciled">Completed</option>
+            <option value="completed">Completed</option>
+            {finalized && <option value="reconciled">Reconciled</option>}
             <option value="cancelled">Cancelled</option>
           </Select>
         )}
@@ -341,11 +364,13 @@ export function DeliveryPage() {
                   Return Reconciliation Check
                 </CardTitle>
                 <CardDescription>
-                  Compares Loaded Full − Delivered Full vs. Remaining Full, and Collected Empties vs. Returned Empties.
+                  {finalized
+                    ? `Reconciled by ${activeTrip.reconciledBy ?? 'Owner'}.`
+                    : 'Enter counted full and empty cylinders for each product, including zero.'}
                 </CardDescription>
               </div>
-              {activeTrip.status !== 'reconciled' && canReconcile && (
-                <Button onClick={handleReconcile}>Finalize &amp; Reconcile Returns</Button>
+              {!finalized && canReconcile && (
+                <Button disabled={!countsReady} onClick={() => setReviewOpen(true)}>Review returns</Button>
               )}
             </div>
           </CardHeader>
@@ -366,14 +391,8 @@ export function DeliveryPage() {
               </TableHeader>
               <TableBody>
                 {reconciliationRows.map((row) => {
-                  const actualFull =
-                    activeTrip.status === 'reconciled'
-                      ? row.actualFullReturned
-                      : (retFull[row.productId] ?? row.expectedFullLeft);
-                  const actualEmpty =
-                    activeTrip.status === 'reconciled'
-                      ? row.actualEmptyReturned
-                      : (retEmpty[row.productId] ?? row.pickedUpEmpty);
+                  const actualFull = finalized ? row.actualFullReturned : retFull[row.productId];
+                  const actualEmpty = finalized ? row.actualEmptyReturned : retEmpty[row.productId];
                   const fVar = actualFull - row.expectedFullLeft;
                   const eVar = actualEmpty - row.pickedUpEmpty;
 
@@ -384,51 +403,59 @@ export function DeliveryPage() {
                       <TableCell className="text-right">{row.deliveredFull}</TableCell>
                       <TableCell className="text-right font-semibold">{row.expectedFullLeft}</TableCell>
                       <TableCell className="text-right">
-                        {activeTrip.status === 'reconciled' || !canReconcile ? (
-                          actualFull
+                        {finalized || !canReconcile ? (
+                          actualFull ?? '—'
                         ) : (
                           <Input
                             type="number"
                             min={0}
-                            value={actualFull}
-                            onChange={(e) =>
-                              setRetFull((prev) => ({
-                                ...prev,
-                                [row.productId]: Math.max(0, Number(e.target.value) || 0),
-                              }))
-                            }
+                            aria-label={`Returned full for ${row.productName}`}
+                            value={actualFull ?? ''}
+                            onChange={(event) => {
+                              const count = event.currentTarget.valueAsNumber;
+                              const next = { ...retFull };
+                              if (Number.isNaN(count)) delete next[row.productId];
+                              else next[row.productId] = count;
+                              setRetFull(next);
+                            }}
                             className="h-8 w-20 ml-auto text-right"
                           />
                         )}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Badge variant={fVar === 0 ? 'success' : 'destructive'}>
-                          {fVar === 0 ? 'Balanced' : fVar > 0 ? `+${fVar}` : `${fVar}`}
-                        </Badge>
+                        {actualFull === undefined ? '—' : (
+                          <Badge variant={fVar === 0 ? 'success' : 'destructive'}>
+                            {fVar === 0 ? 'Balanced' : fVar > 0 ? `+${fVar}` : `${fVar}`}
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className="text-right font-semibold">{row.pickedUpEmpty}</TableCell>
                       <TableCell className="text-right">
-                        {activeTrip.status === 'reconciled' || !canReconcile ? (
-                          actualEmpty
+                        {finalized || !canReconcile ? (
+                          actualEmpty ?? '—'
                         ) : (
                           <Input
                             type="number"
                             min={0}
-                            value={actualEmpty}
-                            onChange={(e) =>
-                              setRetEmpty((prev) => ({
-                                ...prev,
-                                [row.productId]: Math.max(0, Number(e.target.value) || 0),
-                              }))
-                            }
+                            aria-label={`Returned empty for ${row.productName}`}
+                            value={actualEmpty ?? ''}
+                            onChange={(event) => {
+                              const count = event.currentTarget.valueAsNumber;
+                              const next = { ...retEmpty };
+                              if (Number.isNaN(count)) delete next[row.productId];
+                              else next[row.productId] = count;
+                              setRetEmpty(next);
+                            }}
                             className="h-8 w-20 ml-auto text-right"
                           />
                         )}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Badge variant={eVar === 0 ? 'success' : 'destructive'}>
-                          {eVar === 0 ? 'Balanced' : eVar > 0 ? `+${eVar}` : `${eVar}`}
-                        </Badge>
+                        {actualEmpty === undefined ? '—' : (
+                          <Badge variant={eVar === 0 ? 'success' : 'destructive'}>
+                            {eVar === 0 ? 'Balanced' : eVar > 0 ? `+${eVar}` : `${eVar}`}
+                          </Badge>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -440,6 +467,34 @@ export function DeliveryPage() {
       )}
 
       {/* Owner Dispatch Modal */}
+      {activeTrip && (
+        <Dialog
+          open={reviewOpen}
+          onOpenChange={setReviewOpen}
+          title={`Review returns · ${activeTrip.truckPlate}`}
+          description={`${activeTrip.destinationName} · Confirming updates stock and locks these counts.`}
+        >
+          <div className="space-y-3">
+            {reconciliationRows.map((row) => (
+              <div key={row.productId} className="rounded-lg border p-3 text-sm">
+                <strong>{row.productName}</strong>
+                <p>Loaded {row.loadedFull} · Delivered {row.deliveredFull}</p>
+                <p className={retFull[row.productId] !== row.expectedFullLeft ? 'font-semibold text-destructive' : ''}>
+                  Full returned {retFull[row.productId]} · Expected {row.expectedFullLeft}
+                </p>
+                <p className={retEmpty[row.productId] !== row.pickedUpEmpty ? 'font-semibold text-destructive' : ''}>
+                  Empty returned {retEmpty[row.productId]} · Collected {row.pickedUpEmpty}
+                </p>
+              </div>
+            ))}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setReviewOpen(false)}>Back</Button>
+              <Button disabled={!countsReady} onClick={handleReconcile}>Finalize &amp; Reconcile Returns</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
       <Dialog
         open={showDispatchModal}
         onOpenChange={setShowDispatchModal}

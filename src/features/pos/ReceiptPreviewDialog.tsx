@@ -80,7 +80,7 @@ export function ReceiptPreviewDialog({
 
         {/* Printable Document Surface */}
         <div
-          className={`rounded-md border border-dashed border-slate-300 bg-white p-5 text-slate-900 space-y-3 max-h-[62vh] overflow-y-auto ${
+          className={`rounded-md border border-dashed border-slate-300 bg-white p-5 text-slate-900 space-y-3 sm:max-h-[62vh] sm:overflow-y-auto ${
             isA4 ? 'font-sans text-xs' : 'font-mono text-xs'
           }`}
         >

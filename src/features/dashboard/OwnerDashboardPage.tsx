@@ -279,7 +279,7 @@ export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashbo
           </p>
         </div>
 
-        <div className="no-print flex flex-wrap items-center gap-2">
+        <div className="no-print grid grid-cols-2 gap-2 max-sm:w-full sm:flex sm:flex-wrap sm:items-center">
           {onOpenReports && (
             <Button variant="outline" size="sm" onClick={onOpenReports}>
               <BarChart3 className="h-3.5 w-3.5" />
@@ -306,8 +306,8 @@ export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashbo
       {/* Period Filter Bar */}
       <Card>
         <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+            <div className="grid w-full grid-cols-4 items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs sm:inline-flex sm:w-auto sm:flex-wrap">
               {(
                 [
                   ['today', 'Today'],
@@ -323,7 +323,7 @@ export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashbo
                   key={key}
                   type="button"
                   onClick={() => setPeriod(key)}
-                  className={`rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+                  className={`rounded-md px-0.5 py-2 font-medium transition-colors sm:px-2.5 sm:py-1.5 ${
                     period === key
                       ? 'bg-primary text-primary-foreground'
                       : 'text-muted-foreground hover:text-foreground'
@@ -335,7 +335,7 @@ export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashbo
             </div>
 
             {period === 'custom' ? (
-              <div className="inline-flex items-center gap-1.5">
+              <div className="inline-flex flex-wrap items-center gap-1.5">
                 <Input
                   type="date"
                   value={customStart}
@@ -382,7 +382,7 @@ export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashbo
       </Card>
 
       {/* 10 Financial KPI Cards (5x2 Grid) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
           return (

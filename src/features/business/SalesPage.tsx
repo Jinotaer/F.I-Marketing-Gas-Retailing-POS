@@ -32,6 +32,8 @@ import { usePosStore } from '@/store/usePosStore';
 import { exportToCsv, formatCurrency } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TablePagination, usePagination } from '@/components/ui/table-pagination';
@@ -62,6 +64,8 @@ export function SalesPage({ onOpenPosMode }: SalesPageProps) {
     key: 'receipt',
     dir: 'desc',
   });
+  const [rejectionError, setRejectionError] = React.useState('');
+  const [rejecting, setRejecting] = React.useState<Order | null>(null);
   const [previewOrder, setPreviewOrder] = React.useState<Order | null>(null);
 
   const filterAttributes: FilterAttributeDef[] = React.useMemo(
@@ -258,8 +262,8 @@ export function SalesPage({ onOpenPosMode }: SalesPageProps) {
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      const r = window.prompt('Reason for rejecting order:') ?? 'Rejected by Owner';
-                      rejectPendingOrder(o.id, r);
+                      setRejectionError('');
+                      setRejecting(o);
                     }}
                   >
                     <X className="h-3.5 w-3.5" />
@@ -554,6 +558,34 @@ export function SalesPage({ onOpenPosMode }: SalesPageProps) {
           className="rounded-b-xl"
         />
       </div>
+
+      {rejecting && (
+        <Dialog
+          open
+          title={`Reject order #${rejecting.receiptNumber}?`}
+          description={`${rejecting.customerName} · ${formatCurrency(rejecting.grandTotal, settings.currencySymbol)}`}
+          onOpenChange={() => setRejecting(null)}
+        >
+          <form className="space-y-4" onSubmit={(event) => {
+            event.preventDefault();
+            const reason = new FormData(event.currentTarget).get('reason');
+            if (typeof reason !== 'string' || !reason.trim()) return;
+            const result = rejectPendingOrder(rejecting.id, reason.trim());
+            if (result.ok) setRejecting(null);
+            else setRejectionError(result.error ?? 'Could not reject this order.');
+          }}>
+            <label className="block text-sm font-medium">
+              Reason for rejection
+              <Input name="reason" className="mt-1" required pattern=".*\S.*" />
+            </label>
+            {rejectionError && <p className="text-sm text-destructive" role="alert">{rejectionError}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setRejecting(null)}>Cancel</Button>
+              <Button type="submit" variant="destructive">Reject order</Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
 
       <ReceiptPreviewDialog
         order={previewOrder}

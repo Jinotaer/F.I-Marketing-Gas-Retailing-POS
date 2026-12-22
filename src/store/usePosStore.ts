@@ -4,6 +4,7 @@ import type {
   AuditLog,
   BusinessCategory,
   CallLog,
+  CreateOrderInput,
   Customer,
   CustomRole,
   CustomUnit,
@@ -11,7 +12,6 @@ import type {
   DailyExpense,
   DeliveryStop,
   DeliveryTrip,
-  DiscountInfo,
   ExpenseBudget,
   GpsLocation,
   MedicalBatchNote,
@@ -22,17 +22,13 @@ import type {
   MonthlyTargetPlan,
   OfflineQueuedOrder,
   Order,
-  OrderChannel,
-  OrderItem,
   PaymentMethod,
   PaymentRecord,
   PosSettings,
   PosStateData,
   Product,
-  PurchaseOrderInfo,
   PurchaseRecord,
   SalesTarget,
-  SplitPaymentEntry,
   StockAdjustmentRequest,
   StockMovement,
   User,
@@ -44,35 +40,13 @@ import {
   computeFinancialSummary,
   hasOrderSubmissionId,
   isProductReferencedInOrders,
+  reconcileDeliveryTrip,
 } from '@/lib/domain';
 import { loadPersistedState, resetPersistedState, savePersistedState } from '@/lib/repository';
 import { createSeedState } from '@/lib/seed';
 import { generateId, getTodayISO } from '@/lib/utils';
 
-export interface CreateOrderInput {
-  clientSubmissionId?: string;
-  resumingDraftId?: string;
-  customerId: string;
-  customerNameOverride?: string;
-  channel: OrderChannel;
-  items: OrderItem[];
-  discount: number;
-  paymentMethod: PaymentMethod;
-  splitPayments?: SplitPaymentEntry[];
-  partialAmountPaid?: number;
-  purchaseOrder?: PurchaseOrderInfo;
-  discountInfo?: DiscountInfo;
-  dueDate?: string;
-  pendingApproval?: boolean;
-  approvalReason?: string;
-  cashTendered?: number;
-  referenceNo?: string;
-  proofNote?: string;
-  tripId?: string;
-  linkedCallId?: string;
-  asDraft?: boolean;
-  accountId?: string;
-}
+export type { CreateOrderInput } from '@/types/pos';
 
 export interface ActionResult<T = undefined> {
   ok: boolean;
@@ -153,7 +127,7 @@ interface PosStore extends PosStateData {
   settleCreditOrder: (input: {
     orderId: string;
     method: Exclude<PaymentMethod, 'credit'>;
-    amount?: number;
+    amount: number;
     referenceNo?: string;
     proofNote?: string;
   }) => ActionResult;
@@ -265,11 +239,83 @@ function makeAudit(
   };
 }
 
+function isMoneyAmount(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && Number(value.toFixed(2)) === value;
+}
+
+function defaultPaymentAccount(method: PaymentMethod) {
+  if (method === 'cash' || method === 'cod') return 'acc_cash';
+  if (method === 'bank_transfer' || method === 'card' || method === 'check') return 'acc_bank';
+  return 'acc_gcash';
+}
+
+// Pending proof reserves the amount against the invoice, but does not credit an account yet.
+function paymentStatusFor(total: number, submitted: number, pending: boolean): Order['paymentStatus'] {
+  if (submitted < total) return submitted > 0 ? 'partially_paid' : 'unpaid_credit';
+  return pending && submitted > 0 ? 'pending_verification' : 'paid';
+}
+
+function postVerifiedPayment(state: PosStateData, payment: PaymentRecord, user: User, timestamp: string) {
+  const accountId = payment.accountId ?? defaultPaymentAccount(payment.method);
+  const account = state.moneyAccounts.find((a) => a.id === accountId);
+  if (!account) return null;
+  const movement: MoneyMovement = {
+    id: generateId('mm'),
+    timestamp,
+    accountId,
+    accountName: account.name,
+    movementType: 'payment',
+    amount: payment.amount,
+    reference: `Payment for receipt #${payment.receiptNumber}`,
+    recordedBy: user.name,
+  };
+  return {
+    moneyAccounts: state.moneyAccounts.map((a) =>
+      a.id === accountId ? { ...a, balance: Number((a.balance + payment.amount).toFixed(2)) } : a
+    ),
+    moneyMovements: [movement, ...state.moneyMovements],
+  };
+}
+
+function validatePayment(input: CreateOrderInput, total: number): string | undefined {
+  if (input.asDraft) return;
+  if (input.splitPayments) {
+    const legs = input.splitPayments;
+    if (legs.length < 2 || legs.some((leg) => !isMoneyAmount(leg.amount))) {
+      return 'Enter at least two split payments with positive amounts and up to two decimal places.';
+    }
+    const paidCents = legs.reduce((sum, leg) => sum + Math.round(leg.amount * 100), 0);
+    if (input.partialAmountPaid !== undefined || paidCents !== Math.round(total * 100)) {
+      return 'Split payments must add up to the grand total.';
+    }
+    return;
+  }
+
+  const partial = input.partialAmountPaid;
+  if (partial !== undefined && (!isMoneyAmount(partial) || partial >= total || input.paymentMethod === 'credit')) {
+    return 'Enter an initial payment above zero and below the total using a payment method other than credit.';
+  }
+  if (['bank_transfer', 'e_wallet', 'cod'].includes(input.paymentMethod) && !input.referenceNo?.trim()) {
+    return 'Enter the reference number for this payment.';
+  }
+  const tendered = input.cashTendered ?? 0;
+  if (input.paymentMethod === 'cash' && (!Number.isFinite(tendered) || Number(tendered.toFixed(2)) !== tendered || tendered < (partial ?? total))) {
+    return 'Enter cash that covers the amount due, with at most two decimal places.';
+  }
+}
+
 const initialSeed = createSeedState();
 
 export const usePosStore = create<PosStore>((set, get) => {
   const persist = () => {
     savePersistedState(extractPersistable(get()));
+  };
+
+  // Save related changes together before updating the UI, including any queue removal.
+  const saveTransaction = (changes: Partial<PosStateData>) => {
+    if (!savePersistedState({ ...extractPersistable(get()), ...changes })) return false;
+    set(changes);
+    return true;
   };
 
   return {
@@ -365,18 +411,6 @@ export const usePosStore = create<PosStore>((set, get) => {
         return { ok: false, error: 'Walk-in customers cannot purchase on B2B credit.' };
       }
 
-      if (
-        (input.paymentMethod === 'bank_transfer' ||
-          input.paymentMethod === 'e_wallet' ||
-          input.paymentMethod === 'cod') &&
-        !input.referenceNo?.trim()
-      ) {
-        return {
-          ok: false,
-          error: 'A reference/receipt number is required for COD, Bank Transfer, or E-Wallet payments.',
-        };
-      }
-
       const totals = calculateOrderTotals(
         input.items,
         input.discount,
@@ -384,71 +418,58 @@ export const usePosStore = create<PosStore>((set, get) => {
         state.settings.vatEnabled
       );
 
-      if (input.paymentMethod === 'cash' && (input.cashTendered ?? 0) < totals.grandTotal) {
-        return { ok: false, error: 'Cash tendered is less than the grand total.' };
-      }
+      const paymentError = validatePayment(input, totals.grandTotal);
+      if (paymentError) return { ok: false, error: paymentError };
 
       const submissionId = input.clientSubmissionId ?? generateId('sub');
-
-      // Duplicate submission protection
       if (hasOrderSubmissionId(submissionId, state.orders)) {
-        return { ok: false, error: 'Duplicate submission prevented (order already synchronized).' };
+        return { ok: false, error: 'This order was already synchronized.' };
       }
-
-      // If offline, queue locally with idempotency key
-      if (!state.isOnline) {
-        const queued: OfflineQueuedOrder = {
-          clientSubmissionId: submissionId,
-          queuedAt: new Date().toISOString(),
-          customerId: customer.id,
-          customerName: customer.name,
-          channel: input.channel,
-          items: input.items,
-          discount: input.discount,
-          paymentMethod: input.paymentMethod,
-          cashTendered: input.cashTendered,
-          referenceNo: input.referenceNo,
-          proofNote: input.proofNote,
-          estimatedTotal: totals.grandTotal,
-          linkedCallId: input.linkedCallId,
-        };
-        set({ offlineQueue: [queued, ...state.offlineQueue] });
-        persist();
-        return { ok: true, queuedOffline: true };
-      }
-
       const existingDraft = input.resumingDraftId
         ? state.orders.find((o) => o.id === input.resumingDraftId && o.status === 'draft')
         : undefined;
+      if (input.resumingDraftId && !existingDraft) {
+        return { ok: false, error: 'This draft has already been processed or removed.' };
+      }
+      if (existingDraft && state.offlineQueue.some((item) =>
+        item.resumingDraftId === existingDraft.id && item.clientSubmissionId !== submissionId
+      )) {
+        return { ok: false, error: 'This draft already has a queued change. Sync it before continuing.' };
+      }
+
+      if (!state.isOnline) {
+        if (state.offlineQueue.some((item) => item.clientSubmissionId === submissionId)) {
+          return { ok: false, error: 'This order is already queued.' };
+        }
+        const queued: OfflineQueuedOrder = {
+          ...input,
+          clientSubmissionId: submissionId,
+          queuedAt: new Date().toISOString(),
+          customerName: input.customerNameOverride || customer.name,
+          estimatedTotal: totals.grandTotal,
+        };
+        if (!saveTransaction({ offlineQueue: [queued, ...state.offlineQueue] })) {
+          return { ok: false, error: 'Could not save this order offline. Check device storage and retry.' };
+        }
+        return { ok: true, queuedOffline: true };
+      }
+
       const receiptNumber = existingDraft ? existingDraft.receiptNumber : state.receiptSeq;
       const nowIso = new Date().toISOString();
       const orderId = existingDraft ? existingDraft.id : generateId('ord');
 
       const isImmediateMethod = (m: PaymentMethod) => m === 'cash' || m === 'card';
       const splitLegs = input.splitPayments && input.splitPayments.length > 0 ? input.splitPayments : null;
-      const totalPaidNow = input.asDraft || input.pendingApproval
+      const skipInventoryAndCash = input.asDraft || input.pendingApproval;
+      const totalPaidNow = skipInventoryAndCash || (!splitLegs && input.paymentMethod === 'credit')
         ? 0
-        : splitLegs
-        ? Number(splitLegs.reduce((s, l) => s + Math.max(0, l.amount), 0).toFixed(2))
-        : input.partialAmountPaid !== undefined
-        ? Number(Math.min(totals.grandTotal, Math.max(0, input.partialAmountPaid)).toFixed(2))
-        : input.paymentMethod === 'credit'
-        ? 0
-        : totals.grandTotal;
-
-      const paymentStatus: Order['paymentStatus'] =
-        input.asDraft || input.pendingApproval
-          ? 'unpaid_credit'
-          : totalPaidNow >= totals.grandTotal &&
-            (splitLegs
-              ? splitLegs.every((l) => isImmediateMethod(l.method))
-              : isImmediateMethod(input.paymentMethod))
-          ? 'paid'
-          : totalPaidNow > 0 && totalPaidNow < totals.grandTotal
-          ? 'partially_paid'
-          : input.paymentMethod === 'credit' && totalPaidNow === 0
-          ? 'unpaid_credit'
-          : 'pending_verification';
+        : input.partialAmountPaid ?? totals.grandTotal;
+      const needsVerification = splitLegs
+        ? splitLegs.some((leg) => !isImmediateMethod(leg.method))
+        : !isImmediateMethod(input.paymentMethod);
+      const paymentStatus = skipInventoryAndCash
+        ? 'unpaid_credit'
+        : paymentStatusFor(totals.grandTotal, totalPaidNow, needsVerification);
 
       const orderStatus: Order['status'] = input.asDraft
         ? 'draft'
@@ -474,6 +495,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         vatAmount: totals.vatAmount,
         grandTotal: totals.grandTotal,
         amountPaid: totalPaidNow,
+        draftPartialAmount: input.asDraft ? input.partialAmountPaid : undefined,
         paymentMethod: input.paymentMethod,
         paymentStatus,
         splitPayments: splitLegs ?? undefined,
@@ -485,7 +507,6 @@ export const usePosStore = create<PosStore>((set, get) => {
         linkedCallId: input.linkedCallId,
       };
 
-      const skipInventoryAndCash = input.asDraft || input.pendingApproval;
       const newMovements: StockMovement[] = [];
       const updatedProducts = skipInventoryAndCash
         ? state.products
@@ -547,14 +568,7 @@ export const usePosStore = create<PosStore>((set, get) => {
             return { ...prod, currentFullQty, currentEmptyQty, withCustomerQty };
           });
 
-      const targetAccountId =
-        input.accountId ??
-        (input.paymentMethod === 'cash' || input.paymentMethod === 'cod'
-          ? 'acc_cash'
-          : input.paymentMethod === 'bank_transfer'
-          ? 'acc_bank'
-          : 'acc_gcash');
-
+      const targetAccountId = input.accountId ?? defaultPaymentAccount(input.paymentMethod);
       let updatedMoneyAccounts = state.moneyAccounts;
       const newMoneyMovs: MoneyMovement[] = [];
       const newPayments = [...state.payments];
@@ -563,13 +577,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         if (splitLegs) {
           for (const leg of splitLegs) {
             if (leg.amount <= 0) continue;
-            const legAccId =
-              leg.accountId ??
-              (leg.method === 'cash'
-                ? 'acc_cash'
-                : leg.method === 'bank_transfer' || leg.method === 'card' || leg.method === 'check'
-                ? 'acc_bank'
-                : 'acc_gcash');
+            const legAccId = leg.accountId ?? defaultPaymentAccount(leg.method);
             const legAcc = updatedMoneyAccounts.find((a) => a.id === legAccId);
             if (legAcc && isImmediateMethod(leg.method)) {
               updatedMoneyAccounts = updatedMoneyAccounts.map((a) =>
@@ -592,6 +600,7 @@ export const usePosStore = create<PosStore>((set, get) => {
               receiptNumber,
               customerId: customer.id,
               method: leg.method,
+              accountId: legAccId,
               amount: leg.amount,
               referenceNo: leg.referenceNo?.trim() || undefined,
               verificationStatus: isImmediateMethod(leg.method) ? 'verified' : 'pending',
@@ -624,6 +633,7 @@ export const usePosStore = create<PosStore>((set, get) => {
             receiptNumber,
             customerId: customer.id,
             method: input.paymentMethod,
+            accountId: targetAccountId,
             amount: totalPaidNow,
             cashTendered: input.cashTendered,
             changeDue:
@@ -641,14 +651,18 @@ export const usePosStore = create<PosStore>((set, get) => {
         }
       }
 
-      const updatedShifts = state.shifts.map((sh) => {
-        if (sh.status === 'open' && sh.date === today && input.paymentMethod === 'cash') {
-          return { ...sh, expectedCash: Number((sh.expectedCash + totals.grandTotal).toFixed(2)) };
-        }
-        return sh;
-      });
+      const cashReceived = splitLegs
+        ? splitLegs.filter((leg) => leg.method === 'cash').reduce((sum, leg) => sum + leg.amount, 0)
+        : input.paymentMethod === 'cash' ? totalPaidNow : 0;
+      const updatedShifts = skipInventoryAndCash || !cashReceived
+        ? state.shifts
+        : state.shifts.map((sh) =>
+            sh.status === 'open' && sh.date === today
+              ? { ...sh, expectedCash: Number((sh.expectedCash + cashReceived).toFixed(2)) }
+              : sh
+          );
 
-      const updatedCalls = input.linkedCallId
+      const updatedCalls = !skipInventoryAndCash && input.linkedCallId
         ? state.callLogs.map((c) =>
             c.id === input.linkedCallId
               ? { ...c, status: 'converted' as const, linkedOrderId: orderId }
@@ -665,7 +679,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         senderRole: user.role,
         recipientRole: 'owner',
         type: 'sale',
-        title: `Sale Confirmed: Receipt #${receiptNumber}`,
+        title: input.pendingApproval ? `Approval needed for order #${receiptNumber}` : `Sale Confirmed: Receipt #${receiptNumber}`,
         message: `${customer.name}: ${itemSummary} (${state.settings.currencySymbol}${totals.grandTotal.toFixed(2)}, ${paymentStatus.replace('_', ' ')}).`,
         read: user.role === 'owner',
         entityId: orderId,
@@ -683,7 +697,8 @@ export const usePosStore = create<PosStore>((set, get) => {
         ? state.orders.map((o) => (o.id === existingDraft.id ? newOrder : o))
         : [newOrder, ...state.orders];
 
-      set({
+      const saved = saveTransaction({
+        offlineQueue: state.offlineQueue.filter((item) => item.clientSubmissionId !== submissionId),
         orders: nextOrders,
         payments: newPayments,
         products: updatedProducts,
@@ -692,11 +707,11 @@ export const usePosStore = create<PosStore>((set, get) => {
         moneyMovements: [...newMoneyMovs, ...state.moneyMovements],
         shifts: updatedShifts,
         callLogs: updatedCalls,
-        notifications: [saleNotif, ...state.notifications],
+        notifications: input.asDraft ? state.notifications : [saleNotif, ...state.notifications],
         receiptSeq: existingDraft ? state.receiptSeq : receiptNumber + 1,
         auditLogs: [log, ...state.auditLogs],
       });
-      persist();
+      if (!saved) return { ok: false, error: 'Could not save this order. Check device storage and retry.' };
       return { ok: true, data: newOrder };
     },
 
@@ -777,21 +792,21 @@ export const usePosStore = create<PosStore>((set, get) => {
       }
       const target = state.orders.find((o) => o.id === orderId && o.status === 'pending_approval');
       if (!target) return { ok: false, error: 'Pending order not found.' };
+      if (!reason.trim()) return { ok: false, error: 'Enter a reason for rejecting this order.' };
       const updatedOrders = state.orders.map((o) =>
         o.id === orderId
-          ? { ...o, status: 'voided' as const, voidOrRefundReason: reason.trim() || 'Rejected by Owner' }
+          ? { ...o, status: 'voided' as const, voidOrRefundReason: reason.trim() }
           : o
       );
       const log = makeAudit(
         user,
         'REJECT_ORDER',
         'order',
-        `Rejected pending order #${target.receiptNumber}: ${reason.trim() || 'No reason'}.`,
+        `Rejected pending order #${target.receiptNumber}: ${reason.trim()}.`,
         orderId
       );
-      set({ orders: updatedOrders, auditLogs: [log, ...state.auditLogs] });
-      persist();
-      return { ok: true };
+      const saved = saveTransaction({ orders: updatedOrders, auditLogs: [log, ...state.auditLogs] });
+      return saved ? { ok: true } : { ok: false, error: 'Could not save changes. Check device storage and retry.' };
     },
 
     addCylinderUnit: (unit) => {
@@ -857,9 +872,13 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!user) return { ok: false, error: 'Unauthorized.' };
       const trip = state.deliveries.find((d) => d.id === tripId);
       if (!trip) return { ok: false, error: 'Delivery trip not found.' };
+      if (status === 'reconciled' || trip.status === 'reconciled') {
+        return { ok: false, error: 'Only the return review can finalize a trip. Finalized trips are locked.' };
+      }
+      if (trip.status === status) return { ok: true };
       const updated = state.deliveries.map((d) => (d.id === tripId ? { ...d, status } : d));
       const notifs = [...state.notifications];
-      if (status === 'reconciled') {
+      if (status === 'completed') {
         notifs.unshift({
           id: generateId('ntf'),
           timestamp: new Date().toISOString(),
@@ -868,7 +887,7 @@ export const usePosStore = create<PosStore>((set, get) => {
           recipientRole: 'owner',
           type: 'gps_alert',
           title: `Delivery Completed: ${trip.truckPlate}`,
-          message: `Trip to ${trip.destinationName} marked completed by ${user.name}.`,
+          message: `Trip to ${trip.destinationName} marked completed by ${user.name}. Return counts await review.`,
           read: false,
           entityId: tripId,
         });
@@ -880,9 +899,8 @@ export const usePosStore = create<PosStore>((set, get) => {
         `Changed delivery trip ${trip.truckPlate} (${trip.destinationName}) status to ${status}.`,
         tripId
       );
-      set({ deliveries: updated, notifications: notifs, auditLogs: [log, ...state.auditLogs] });
-      persist();
-      return { ok: true };
+      const saved = saveTransaction({ deliveries: updated, notifications: notifs, auditLogs: [log, ...state.auditLogs] });
+      return saved ? { ok: true } : { ok: false, error: 'Could not save changes. Check device storage and retry.' };
     },
 
     syncOfflineQueue: () => {
@@ -890,35 +908,31 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!state.isOnline) {
         return { ok: false, error: 'Cannot synchronize while offline. Reconnect first.' };
       }
-      const queue = [...state.offlineQueue].reverse(); // FIFO
       let syncedCount = 0;
       let skippedDuplicates = 0;
-
-      for (const item of queue) {
-        if (hasOrderSubmissionId(item.clientSubmissionId, get().orders)) {
+      let firstError: string | undefined;
+      for (const item of [...state.offlineQueue].reverse()) {
+        const current = get();
+        if (hasOrderSubmissionId(item.clientSubmissionId, current.orders)) {
+          const remaining = current.offlineQueue.filter((q) => q.clientSubmissionId !== item.clientSubmissionId);
+          if (!saveTransaction({ offlineQueue: remaining })) {
+            firstError ??= 'Check device storage.';
+            break;
+          }
           skippedDuplicates++;
           continue;
         }
-        const res = get().createOrder({
-          clientSubmissionId: item.clientSubmissionId,
-          customerId: item.customerId,
-          channel: item.channel,
-          items: item.items,
-          discount: item.discount,
-          paymentMethod: item.paymentMethod,
-          cashTendered: item.cashTendered,
-          referenceNo: item.referenceNo,
-          proofNote: item.proofNote,
-          linkedCallId: item.linkedCallId,
-        });
-        if (res.ok && !res.queuedOffline) {
-          syncedCount++;
-        }
+        const result = current.createOrder(item);
+        if (result.ok && !result.queuedOffline) syncedCount++;
+        else firstError ??= result.error ?? 'Could not sync order.';
       }
 
-      set({ offlineQueue: [] });
-      persist();
-      return { ok: true, data: { syncedCount, skippedDuplicates } };
+      const data = { syncedCount, skippedDuplicates };
+      const pending = get().offlineQueue.length;
+      if (pending) {
+        return { ok: false, data, error: `${pending} still queued for retry. ${firstError}` };
+      }
+      return { ok: true, data };
     },
 
     voidOrRefundOrder: (orderId, mode, reason) => {
@@ -1380,7 +1394,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         return { ok: false, error: 'Permission denied to record delivery stops.' };
       }
       const trip = state.deliveries.find((t) => t.id === tripId);
-      if (!trip || trip.status === 'reconciled') {
+      if (!trip || ['reconciled', 'completed', 'cancelled'].includes(trip.status)) {
         return { ok: false, error: 'Active delivery trip not found.' };
       }
       if (
@@ -1425,6 +1439,14 @@ export const usePosStore = create<PosStore>((set, get) => {
       const trip = state.deliveries.find((t) => t.id === tripId);
       if (!trip || trip.status === 'reconciled') {
         return { ok: false, error: 'Open trip not found.' };
+      }
+
+      const rows = reconcileDeliveryTrip(trip, state.products);
+      const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+      const completeCounts = (counts: Record<string, number>) =>
+        Object.keys(counts).length === rows.length && rows.every((row) => validCount(counts[row.productId]));
+      if (!rows.length || !completeCounts(returnedFullActual) || !completeCounts(returnedEmptyActual)) {
+        return { ok: false, error: 'Enter whole, non-negative full and empty counts for every product.' };
       }
 
       const nowIso = new Date().toISOString();
@@ -1484,13 +1506,13 @@ export const usePosStore = create<PosStore>((set, get) => {
         tripId
       );
 
-      set({
+      const saved = saveTransaction({
         products: updatedProducts,
         stockMovements: [...newMovs, ...state.stockMovements],
         deliveries: updatedDeliveries,
         auditLogs: [log, ...state.auditLogs],
       });
-      persist();
+      if (!saved) return { ok: false, error: 'Could not save return counts. Check device storage and retry.' };
       return { ok: true };
     },
 
@@ -1498,7 +1520,7 @@ export const usePosStore = create<PosStore>((set, get) => {
       const state = get();
       const history = state.gpsLocations.filter((g) => g.truckId === truckId);
       const last = history[history.length - 1];
-      const activeTrip = state.deliveries.find((d) => d.truckId === truckId && d.status !== 'reconciled');
+      const activeTrip = state.deliveries.find((d) => d.truckId === truckId && !['completed', 'reconciled', 'cancelled'].includes(d.status));
       const targetLat = activeTrip?.destinationLat ?? 14.5868;
       const targetLng = activeTrip?.destinationLng ?? 121.0742;
 
@@ -1640,6 +1662,9 @@ export const usePosStore = create<PosStore>((set, get) => {
       }
       const target = state.payments.find((p) => p.id === paymentId);
       if (!target) return { ok: false, error: 'Payment record not found.' };
+      if (target.verificationStatus !== 'pending') return { ok: false, error: 'Payment already reviewed.' };
+      const order = state.orders.find((o) => o.id === target.orderId && o.status === 'completed');
+      if (!order) return { ok: false, error: 'No active invoice for this payment.' };
 
       const nowIso = new Date().toISOString();
       const updatedPayments = state.payments.map((p) =>
@@ -1647,11 +1672,16 @@ export const usePosStore = create<PosStore>((set, get) => {
           ? { ...p, verificationStatus: decision, verifiedBy: user.name, verifiedAt: nowIso }
           : p
       );
+      const submitted = decision === 'verified'
+        ? order.amountPaid
+        : Math.max(0, Number((order.amountPaid - target.amount).toFixed(2)));
+      const pending = updatedPayments.some((p) => p.orderId === order.id && p.verificationStatus === 'pending');
+      const paymentStatus = paymentStatusFor(order.grandTotal, submitted, pending);
       const updatedOrders = state.orders.map((o) =>
-        o.id === target.orderId
-          ? { ...o, paymentStatus: decision === 'verified' ? ('paid' as const) : ('unpaid_credit' as const) }
-          : o
+        o.id === order.id ? { ...o, amountPaid: submitted, paymentStatus } : o
       );
+      const funds = decision === 'verified' ? postVerifiedPayment(state, target, user, nowIso) : {};
+      if (!funds) return { ok: false, error: 'Payment account not found.' };
 
       const log = makeAudit(
         user,
@@ -1661,9 +1691,13 @@ export const usePosStore = create<PosStore>((set, get) => {
         paymentId
       );
 
-      set({ payments: updatedPayments, orders: updatedOrders, auditLogs: [log, ...state.auditLogs] });
-      persist();
-      return { ok: true };
+      const saved = saveTransaction({
+        ...funds,
+        payments: updatedPayments,
+        orders: updatedOrders,
+        auditLogs: [log, ...state.auditLogs],
+      });
+      return saved ? { ok: true } : { ok: false, error: 'Could not save verification. Check device storage and retry.' };
     },
 
     settleCreditOrder: ({ orderId, method, amount, referenceNo, proofNote }) => {
@@ -1676,13 +1710,18 @@ export const usePosStore = create<PosStore>((set, get) => {
       if (!order) return { ok: false, error: 'Order not found.' };
 
       const remainingBefore = Math.max(0, Number((order.grandTotal - (order.amountPaid ?? 0)).toFixed(2)));
-      const payAmt = amount !== undefined ? Math.min(remainingBefore, Math.max(0, amount)) : remainingBefore;
-      if (payAmt <= 0) return { ok: false, error: 'Payment amount must be greater than zero.' };
+      if (order.status !== 'completed' || remainingBefore <= 0) {
+        return { ok: false, error: 'This invoice has no outstanding balance.' };
+      }
+      if (!isMoneyAmount(amount) || amount > remainingBefore) {
+        return { ok: false, error: 'Enter a positive payment up to the outstanding balance, with at most two decimal places.' };
+      }
+      const payAmt = amount;
 
       const nowIso = new Date().toISOString();
       const isImmediate = method === 'cash' || method === 'card';
       const newPaidTotal = Number(((order.amountPaid ?? 0) + payAmt).toFixed(2));
-      const fullySettled = newPaidTotal >= order.grandTotal - 0.01;
+      const fullySettled = payAmt === remainingBefore;
 
       const newPay: PaymentRecord = {
         id: generateId('pay'),
@@ -1690,6 +1729,7 @@ export const usePosStore = create<PosStore>((set, get) => {
         receiptNumber: order.receiptNumber,
         customerId: order.customerId,
         method,
+        accountId: defaultPaymentAccount(method),
         amount: payAmt,
         referenceNo: referenceNo?.trim() || undefined,
         proofNote: proofNote?.trim() || (fullySettled ? 'Full B2B statement settlement' : 'Partial credit payment'),
@@ -1700,11 +1740,10 @@ export const usePosStore = create<PosStore>((set, get) => {
         createdBy: user.id,
       };
 
-      const nextStatus: Order['paymentStatus'] = fullySettled
-        ? isImmediate
-          ? 'paid'
-          : 'pending_verification'
-        : 'partially_paid';
+      const pending = !isImmediate || state.payments.some((p) =>
+        p.orderId === order.id && p.verificationStatus === 'pending'
+      );
+      const nextStatus = paymentStatusFor(order.grandTotal, newPaidTotal, pending);
 
       const updatedOrders = state.orders.map((o) =>
         o.id === orderId
@@ -1712,30 +1751,8 @@ export const usePosStore = create<PosStore>((set, get) => {
           : o
       );
 
-      const targetAccId =
-        method === 'cash' ? 'acc_cash' : method === 'bank_transfer' || method === 'card' || method === 'check' ? 'acc_bank' : 'acc_gcash';
-      const acc = state.moneyAccounts.find((a) => a.id === targetAccId);
-      const updatedAccounts =
-        acc && isImmediate
-          ? state.moneyAccounts.map((a) =>
-              a.id === acc.id ? { ...a, balance: Number((a.balance + payAmt).toFixed(2)) } : a
-            )
-          : state.moneyAccounts;
-      const newMovs: MoneyMovement[] =
-        acc && isImmediate
-          ? [
-              {
-                id: generateId('mm'),
-                timestamp: nowIso,
-                accountId: acc.id,
-                accountName: acc.name,
-                movementType: 'payment',
-                amount: payAmt,
-                reference: `AR Payment Receipt #${order.receiptNumber} · ${order.customerName}`,
-                recordedBy: user.name,
-              },
-            ]
-          : [];
+      const funds = isImmediate ? postVerifiedPayment(state, newPay, user, nowIso) : {};
+      if (!funds) return { ok: false, error: 'Payment account not found.' };
 
       const log = makeAudit(
         user,
@@ -1745,15 +1762,13 @@ export const usePosStore = create<PosStore>((set, get) => {
         orderId
       );
 
-      set({
+      const saved = saveTransaction({
+        ...funds,
         payments: [newPay, ...state.payments],
         orders: updatedOrders,
-        moneyAccounts: updatedAccounts,
-        moneyMovements: [...newMovs, ...state.moneyMovements],
         auditLogs: [log, ...state.auditLogs],
       });
-      persist();
-      return { ok: true };
+      return saved ? { ok: true } : { ok: false, error: 'Could not save payment. Check device storage and retry.' };
     },
 
     addCustomer: (customer) => {

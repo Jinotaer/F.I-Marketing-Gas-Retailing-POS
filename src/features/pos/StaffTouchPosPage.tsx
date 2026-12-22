@@ -42,19 +42,10 @@ import { TableFilterPopover, type FilterAttributeDef } from '@/components/ui/tab
 import { ReceiptPreviewDialog } from './ReceiptPreviewDialog';
 
 function parseFormattedNumber(raw: string): number {
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(raw.trim())) return 0;
   const cleaned = raw.replace(/,/g, '').trim();
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : 0;
-}
-
-function formatNumberWithCommas(raw: string): string {
-  const stripped = raw.replace(/[^0-9.]/g, '');
-  if (!stripped) return '';
-  const dotIdx = stripped.indexOf('.');
-  const intPart = (dotIdx >= 0 ? stripped.slice(0, dotIdx) : stripped).replace(/^0+(?=\d)/, '');
-  const decPart = dotIdx >= 0 ? stripped.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2) : null;
-  const formattedInt = (intPart || '0').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return decPart !== null ? `${formattedInt}.${decPart}` : formattedInt;
 }
 
 function formatFixedWithCommas(val: number): string {
@@ -97,6 +88,11 @@ export function StaffTouchPosPage() {
   const [activePosTab, setActivePosTab] = React.useState<'new_sale' | 'receipts'>('new_sale');
   // Guided 2-step checkout inside New Sale
   const [step, setStep] = React.useState<1 | 2>(1);
+  const page = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    page.current?.closest('main')?.scrollTo(0, 0);
+  }, [activePosTab, step]);
+
 
   // Step 1 filters
   const [categoryTab, setCategoryTab] = React.useState<'all' | ProductCategory>('all');
@@ -185,7 +181,7 @@ export function StaffTouchPosPage() {
     if (selectedCustomer?.creditTerms === 'walk_in' && paymentMethod === 'credit') {
       setPaymentMethod('cash');
     }
-    if (selectedCustomer) {
+    if (selectedCustomer && resumingDraft?.customerId !== customerId) {
       setAuthorizedRep(selectedCustomer.contactPerson || '');
       setBillingAddress(selectedCustomer.address || '');
       const days = selectedCustomer.creditTerms === 'net_15' ? 15 : 30;
@@ -301,8 +297,9 @@ export function StaffTouchPosPage() {
 
   const isStaffUser = currentUser?.role !== 'owner';
   const discountNeedsApproval = isStaffUser && discCalc.exceedsStaffLimit;
+  const isCredit = paymentMode === 'full' && paymentMethod === 'credit';
   const creditExceedsLimit =
-    paymentMethod === 'credit' &&
+    isCredit &&
     selectedCustomer &&
     selectedCustomer.creditLimit > 0 &&
     customerOutstanding + totals.grandTotal > selectedCustomer.creditLimit;
@@ -331,7 +328,7 @@ export function StaffTouchPosPage() {
       setFeedback({ type: 'error', text: 'Please enter a Discount Reason when applying a discount.' });
       return;
     }
-    if (!asDraft && paymentMethod === 'credit') {
+    if (!asDraft && isCredit) {
       if (!selectedCustomer || selectedCustomer.type === 'walk_in') {
         setFeedback({ type: 'error', text: 'Charge / Credit sales require a registered customer account.' });
         return;
@@ -391,10 +388,10 @@ export function StaffTouchPosPage() {
           : undefined,
       paymentMethod: paymentMode === 'split' ? splitLegs[0]?.method ?? 'cash' : paymentMethod,
       splitPayments:
-        paymentMode === 'split' ? splitLegs.filter((l) => l.amount > 0) : undefined,
+        paymentMode === 'split' ? splitLegs : undefined,
       partialAmountPaid: paymentMode === 'partial' ? partialPaidNum : undefined,
       purchaseOrder:
-        paymentMethod === 'credit'
+        isCredit
           ? {
               poNumber: poNumber.trim(),
               poFileName: poFileName || undefined,
@@ -403,13 +400,13 @@ export function StaffTouchPosPage() {
               dueDate,
             }
           : undefined,
-      dueDate: paymentMethod === 'credit' || paymentMode === 'partial' ? dueDate : undefined,
+      dueDate: isCredit || paymentMode === 'partial' ? dueDate : undefined,
       pendingApproval: needsOwnerApproval,
       approvalReason: approvalReasons.join(' · ') || undefined,
       accountId,
       asDraft,
       cashTendered: paymentMode !== 'split' && paymentMethod === 'cash' ? tenderedNum : undefined,
-      referenceNo: referenceNo.trim() || undefined,
+      referenceNo: paymentMode === 'split' ? undefined : referenceNo.trim() || undefined,
       proofNote: proofNote.trim() || undefined,
     });
     if (!res.ok) {
@@ -435,13 +432,16 @@ export function StaffTouchPosPage() {
     setProofNote('');
     setPoNumber('');
     setPoFileName('');
+    setAuthorizedRep(selectedCustomer?.contactPerson ?? '');
+    setBillingAddress(selectedCustomer?.address ?? '');
+    setDueDate(addDaysISO(today, selectedCustomer?.creditTerms === 'net_15' ? 15 : 30));
     setWalkInName('');
     setStep(1);
 
     if (res.queuedOffline) {
       setFeedback({
         type: 'warning',
-        text: 'Saved to Offline Queue. Will auto-sync when connection returns.',
+        text: asDraft ? 'Draft queued. Select Sync Now when online.' : 'Order queued. Select Sync Now when online.',
       });
       return;
     }
@@ -475,10 +475,17 @@ export function StaffTouchPosPage() {
     setDiscountValue(draft.discountInfo?.value ?? draft.discount);
     setDiscountReason(draft.discountInfo?.reason ?? '');
     setPaymentMethod(draft.paymentMethod);
-    setPaymentMode('full');
-    setCashTendered(
-      draft.paymentMethod === 'cash' ? formatFixedWithCommas(draft.grandTotal) : ''
-    );
+    const customer = customers.find((c) => c.id === draft.customerId);
+    setAuthorizedRep(draft.purchaseOrder?.authorizedRep ?? customer?.contactPerson ?? '');
+    setBillingAddress(draft.purchaseOrder?.billingAddress ?? customer?.address ?? '');
+    setDueDate(draft.dueDate ?? addDaysISO(today, customer?.creditTerms === 'net_15' ? 15 : 30));
+    setDiscountPreset(draft.discountInfo?.preset ?? 'none');
+    setPaymentMode(draft.splitPayments?.length ? 'split' : draft.draftPartialAmount !== undefined ? 'partial' : 'full');
+    setPartialAmountInput(draft.draftPartialAmount ? formatFixedWithCommas(draft.draftPartialAmount) : '');
+    if (draft.splitPayments?.length) setSplitLegs(draft.splitPayments);
+    setPoNumber(draft.purchaseOrder?.poNumber ?? '');
+    setPoFileName(draft.purchaseOrder?.poFileName ?? '');
+    setCashTendered('');
     setReferenceNo('');
     setProofNote('');
     setActivePosTab('new_sale');
@@ -547,7 +554,7 @@ export function StaffTouchPosPage() {
     : undefined;
 
   return (
-    <div className="space-y-5">
+    <div ref={page} className="space-y-5">
       {/* POS Header with Today's Receipts Tab on the Right Side */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -629,14 +636,23 @@ export function StaffTouchPosPage() {
           <RefreshCw className="h-4 w-4 mt-0.5 shrink-0" />
           <div className="flex flex-wrap items-center justify-between gap-2 w-full">
             <span>{offlineQueue.length} offline order(s) ready to sync.</span>
-            <Button size="sm" onClick={() => syncOfflineQueue()}>
+            <Button
+              size="sm"
+              onClick={() => {
+                const result = syncOfflineQueue();
+                setFeedback({
+                  type: result.ok ? 'success' : 'error',
+                  text: result.error ?? `Synced ${result.data?.syncedCount ?? 0} queued order(s).`,
+                });
+              }}
+            >
               Sync Now
             </Button>
           </div>
         </Alert>
       )}
 
-      {feedback && (
+      {feedback && !(feedback.type === 'error' && step === 2 && activePosTab === 'new_sale') && (
         <Alert
           variant={
             feedback.type === 'error'
@@ -699,7 +715,7 @@ export function StaffTouchPosPage() {
                     </button>
                   ))}
                 </div>
-                <div className="relative w-64">
+                <div className="relative w-64 max-w-full">
                   <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
@@ -813,7 +829,7 @@ export function StaffTouchPosPage() {
 
               {/* Bottom Action Bar -> Next: Order Summary (Clean, borderless, transparent) */}
               <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4 text-xs">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-xs">
                   <div>
                     <span className="text-muted-foreground">Selected: </span>
                     <strong className="text-foreground tabular-nums">
@@ -899,7 +915,7 @@ export function StaffTouchPosPage() {
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 {/* Left: Order Summary */}
                 <Card className="lg:col-span-7">
-                  <CardContent className="p-5 space-y-4">
+                  <CardContent className="p-3 sm:p-5 space-y-4">
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-base font-semibold">Order Summary</h2>
@@ -908,7 +924,7 @@ export function StaffTouchPosPage() {
                           Rental/Deposit).
                         </p>
                       </div>
-                      <Badge variant="info" className="tabular-nums">
+                      <Badge variant="info" className="shrink-0 tabular-nums">
                         {totalSelectedUnits} unit{totalSelectedUnits === 1 ? '' : 's'}
                       </Badge>
                     </div>
@@ -919,7 +935,7 @@ export function StaffTouchPosPage() {
                           key={`${item.productId}-${item.kind}-${idx}`}
                           className="p-3.5 bg-background/50 space-y-2.5"
                         >
-                          <div className="flex items-start justify-between gap-3">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
                             <div className="min-w-0">
                               <div className="font-semibold text-sm flex items-center gap-2">
                                 <span>{item.productName}</span>
@@ -970,7 +986,7 @@ export function StaffTouchPosPage() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] text-muted-foreground">
                               Transaction Type:
                             </span>
@@ -979,7 +995,7 @@ export function StaffTouchPosPage() {
                               onChange={(e) =>
                                 changeCartItemKind(idx, e.target.value as TransactionKind)
                               }
-                              className="h-7 w-56 text-xs"
+                              className="h-8 w-full sm:w-56 text-xs"
                             >
                               <option value="cylinder_exchange">Cylinder Exchange</option>
                               <option value="cylinder_refill">Cylinder Refill</option>
@@ -1006,7 +1022,7 @@ export function StaffTouchPosPage() {
                       <div className="space-y-2 border-y border-border/70 py-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-medium text-foreground">Discount</span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px]">
                               <button
                                 type="button"
@@ -1116,7 +1132,7 @@ export function StaffTouchPosPage() {
 
                 {/* Right: Customer Context, Payment Methods, Split/Partial & Charge PO */}
                 <Card className="lg:col-span-5">
-                  <CardContent className="p-5 space-y-4">
+                  <CardContent className="p-3 sm:p-5 space-y-4">
                     <div className="flex items-center gap-2 text-sm font-semibold">
                       <UserIcon className="h-4 w-4 text-primary" />
                       Customer &amp; Payment
@@ -1193,7 +1209,11 @@ export function StaffTouchPosPage() {
                             <button
                               key={k}
                               type="button"
-                              onClick={() => setPaymentMode(k)}
+                              onClick={() => {
+                                setPaymentMode(k);
+                                if (k !== 'full' && paymentMethod === 'credit') setPaymentMethod('cash');
+                                setFeedback(null);
+                              }}
                               className={`rounded-md py-1.5 font-medium transition-colors ${
                                 paymentMode === k
                                   ? 'bg-primary text-primary-foreground'
@@ -1234,7 +1254,7 @@ export function StaffTouchPosPage() {
                               <option value="card">Credit / Debit Card</option>
                               <option value="check">Check Payment</option>
                               <option value="cod">COD</option>
-                              {selectedCustomer && selectedCustomer.type !== 'walk_in' && (
+                              {paymentMode === 'full' && selectedCustomer && selectedCustomer.type !== 'walk_in' && (
                                 <option value="credit">
                                   Charge / Credit (Utang)
                                 </option>
@@ -1262,6 +1282,7 @@ export function StaffTouchPosPage() {
                           {splitLegs.map((leg, i) => (
                             <div key={i} className="grid grid-cols-12 gap-1.5 items-center">
                               <Select
+                                aria-label={`Payment method ${i + 1}`}
                                 value={leg.method}
                                 onChange={(e) =>
                                   setSplitLegs((prev) =>
@@ -1285,6 +1306,7 @@ export function StaffTouchPosPage() {
                                 type="number"
                                 min={0}
                                 step="0.01"
+                                aria-label={`Split amount ${i + 1}`}
                                 value={leg.amount || ''}
                                 onChange={(e) =>
                                   setSplitLegs((prev) =>
@@ -1320,7 +1342,7 @@ export function StaffTouchPosPage() {
                       {/* PARTIAL PAYMENT INPUT */}
                       {paymentMode === 'partial' && (
                         <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
                             <div>
                               <label className="text-[11px] font-medium block mb-1">
                                 Initial Paid ({settings.currencySymbol})
@@ -1328,9 +1350,10 @@ export function StaffTouchPosPage() {
                               <Input
                                 type="text"
                                 inputMode="decimal"
+                                aria-label="Initial paid"
                                 value={partialAmountInput}
                                 onChange={(e) =>
-                                  setPartialAmountInput(formatNumberWithCommas(e.target.value))
+                                  setPartialAmountInput(e.target.value)
                                 }
                                 placeholder="0.00"
                                 className="h-8 text-xs tabular-nums"
@@ -1360,7 +1383,7 @@ export function StaffTouchPosPage() {
                           <div className="text-xs font-semibold text-primary">
                             Charge Sale &amp; Purchase Order (PO) Details
                           </div>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
                             <div>
                               <label className="text-[11px] font-medium block mb-1">PO Number *</label>
                               <Input
@@ -1446,9 +1469,10 @@ export function StaffTouchPosPage() {
                               <Input
                                 type="text"
                                 inputMode="decimal"
+                                aria-label="Cash tendered"
                                 value={cashTendered}
                                 onChange={(e) =>
-                                  setCashTendered(formatNumberWithCommas(e.target.value))
+                                  setCashTendered(e.target.value)
                                 }
                                 placeholder={formatFixedWithCommas(amountDueNow)}
                                 className="tabular-nums"
@@ -1514,7 +1538,14 @@ export function StaffTouchPosPage() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 pt-3 border-t border-border">
+                    {feedback?.type === 'error' && <Alert variant="destructive">{feedback.text}</Alert>}
+                    <div className="flex items-center justify-between text-sm font-medium">
+                      <span>Amount due now</span>
+                      <strong className="tabular-nums">
+                        {formatCurrency(isCredit ? 0 : paymentMode === 'split' ? totals.grandTotal : amountDueNow, settings.currencySymbol)}
+                      </strong>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-3 border-t border-border">
                       <Button
                         type="button"
                         variant="outline"
@@ -1528,7 +1559,7 @@ export function StaffTouchPosPage() {
                       </Button>
                       <Button
                         type="button"
-                        className="flex-1 h-10"
+                        className="min-h-10 h-auto flex-auto whitespace-normal"
                         disabled={cart.length === 0 || isTodayLocked}
                         onClick={() => handleCheckout(false)}
                       >
@@ -1551,7 +1582,7 @@ export function StaffTouchPosPage() {
         <div className="rounded-xl border border-border bg-card">
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-64">
+              <div className="relative w-64 max-w-full">
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"

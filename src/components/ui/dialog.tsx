@@ -12,25 +12,43 @@ interface DialogProps {
 }
 
 export function Dialog({ open, onOpenChange, title, description, children, className }: DialogProps) {
-  React.useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onOpenChange(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onOpenChange]);
+  const ref = React.useRef<HTMLDialogElement>(null);
+  const titleId = React.useId();
+  const descriptionId = React.useId();
+
+  React.useLayoutEffect(() => {
+    const modal = ref.current;
+    if (!open || !modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [open]);
 
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-      onClick={() => onOpenChange(false)}
+    <dialog
+      ref={ref}
+      aria-labelledby={title ? titleId : undefined}
+      aria-describedby={description ? descriptionId : undefined}
+      className="m-auto max-h-none w-full max-w-none bg-transparent p-0 text-foreground backdrop:bg-slate-950/50"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenChange(false);
+        }
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        onOpenChange(false);
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onOpenChange(false);
+      }}
     >
       <div
         className={cn(
-          'relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border bg-card p-6 text-card-foreground shadow-xl',
+          'relative mx-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-lg border bg-card p-4 sm:p-6 text-card-foreground shadow-xl',
           className
         )}
         onClick={(e) => e.stopPropagation()}
@@ -45,12 +63,12 @@ export function Dialog({ open, onOpenChange, title, description, children, class
         </button>
         {title && (
           <div className="mb-4 pr-6">
-            <h2 className="text-lg font-semibold leading-none tracking-tight">{title}</h2>
-            {description && <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>}
+            <h2 id={titleId} className="text-lg font-semibold leading-none tracking-tight">{title}</h2>
+            {description && <p id={descriptionId} className="mt-1.5 text-sm text-muted-foreground">{description}</p>}
           </div>
         )}
         {children}
       </div>
-    </div>
+    </dialog>
   );
 }

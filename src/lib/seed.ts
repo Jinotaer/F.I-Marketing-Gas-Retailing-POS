@@ -583,7 +583,7 @@ export function createSeedState(today = getTodayISO()): PosStateData {
     discount: 0,
     vatAmount: 0,
     grandTotal: 2840,
-    amountPaid: 0,
+    amountPaid: 2840,
     paymentMethod: 'bank_transfer',
     paymentStatus: 'pending_verification',
     status: 'completed',

@@ -12,7 +12,8 @@ import {
   PanelLeftOpen,
   Phone,
   ReceiptText,
-  RefreshCw,
+  Menu,
+  X,
   Ruler,
   Search,
   Settings,
@@ -119,15 +120,18 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
     stockAdjustmentRequests,
     isOnline,
     setOnlineStatus,
-    offlineQueue,
-    syncOfflineQueue,
     settings,
   } = usePosStore();
 
-  const [collapsed, setCollapsed] = React.useState(() => {
+  const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [desktopCollapsed, setCollapsed] = React.useState(() => {
     if (typeof window === 'undefined') return false;
     return window.localStorage.getItem('fi_pos_sidebar_collapsed') === 'true';
   });
+  const collapsed = desktopCollapsed && !mobileOpen;
+  const menuButton = React.useRef<HTMLButtonElement>(null);
+  const closeButton = React.useRef<HTMLButtonElement>(null);
+  const main = React.useRef<HTMLElement>(null);
   const [navQuery, setNavQuery] = React.useState('');
   const [darkMode, setDarkMode] = React.useState(() => {
     if (typeof window === 'undefined') return false;
@@ -141,25 +145,57 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   }, [darkMode]);
 
   React.useEffect(() => {
-    window.localStorage.setItem('fi_pos_sidebar_collapsed', String(collapsed));
-  }, [collapsed]);
+    window.localStorage.setItem('fi_pos_sidebar_collapsed', String(desktopCollapsed));
+  }, [desktopCollapsed]);
 
   React.useEffect(() => {
+    if (mobileOpen) closeButton.current?.focus();
+  }, [mobileOpen]);
+
+  React.useEffect(() => {
+    main.current?.scrollTo(0, 0);
+  }, [activeTab]);
+
+  const closeMenu = () => {
+    setMobileOpen(false);
+    window.requestAnimationFrame(() => menuButton.current?.focus());
+  };
+
+  const selectModule = (tab: NavTab) => {
+    onSelectTab(tab);
+    if (mobileOpen) closeMenu();
+  };
+
+  React.useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const onResize = () => setMobileOpen(false);
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        setCollapsed((c) => !c);
+      if (document.querySelector('dialog[open]')) return;
+      if (e.key === 'Escape' && mobileOpen) {
+        closeMenu();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setCollapsed(false);
+        if (desktop.matches) setCollapsed((c) => !c);
+        else if (mobileOpen) closeMenu();
+        else setMobileOpen(true);
+      }
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (desktop.matches) setCollapsed(false);
+        else setMobileOpen(true);
         window.setTimeout(() => searchRef.current?.focus(), 50);
       }
     };
+    desktop.addEventListener('change', onResize);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    return () => {
+      desktop.removeEventListener('change', onResize);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mobileOpen]);
 
   if (!currentUser) return null;
 
@@ -222,10 +258,16 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   })();
 
   return (
-    <div className="h-screen overflow-hidden flex bg-background text-foreground">
+    <div className="h-dvh overflow-hidden flex bg-background text-foreground">
+      {mobileOpen && (
+        <div aria-hidden="true" className="fixed inset-0 z-40 bg-slate-950/45 lg:hidden" onClick={closeMenu} />
+      )}
       <aside
+        id="workspace-menu"
+        aria-label="Workspace menu"
         className={cn(
-          'no-print h-screen shrink-0 border-r border-border bg-[hsl(var(--sidebar))] flex flex-col transition-[width] duration-150 ease-out',
+          'no-print h-dvh shrink-0 border-r border-border bg-[hsl(var(--sidebar))] flex-col transition-[width] duration-150 ease-out',
+          mobileOpen ? 'fixed inset-y-0 left-0 z-50 flex max-w-[90vw] shadow-xl' : 'hidden lg:flex',
           collapsed ? 'w-16' : 'w-64'
         )}
       >
@@ -255,6 +297,16 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
               </div>
             </div>
           )}
+          <Button
+            ref={closeButton}
+            size="icon"
+            variant="ghost"
+            className="ml-auto shrink-0 lg:hidden"
+            onClick={closeMenu}
+            aria-label="Close menu"
+          >
+            <X className="h-5 w-5" />
+          </Button>
         </div>
 
         <div className={cn('pb-3', collapsed ? 'px-2 flex justify-center' : 'px-3.5')}>
@@ -279,12 +331,12 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 type="text"
                 value={navQuery}
                 onChange={(e) => setNavQuery(e.target.value)}
-                placeholder="Search..."
+                placeholder="Find a module"
                 aria-label="Search navigation modules"
                 className="h-9 w-full rounded-[10px] border border-border bg-card pl-9 pr-11 text-[13.5px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
               />
               <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                ⌘K
+                {navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K'}
               </kbd>
             </div>
           )}
@@ -317,7 +369,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 <div key={item.id} className="flex justify-center">
                   <button
                     type="button"
-                    onClick={() => onSelectTab(item.id)}
+                    onClick={() => selectModule(item.id)}
                     title={badgeCount > 0 ? `${label} (${badgeCount})` : label}
                     aria-label={label}
                     className={cn(
@@ -340,7 +392,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onSelectTab(item.id)}
+                onClick={() => selectModule(item.id)}
                 className={cn(
                   'w-full flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[13.5px] transition-colors duration-150',
                   active
@@ -409,14 +461,26 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        <header className="no-print h-14 shrink-0 border-b border-border bg-card px-5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <div inert={mobileOpen} className="flex-1 flex flex-col min-w-0 h-dvh overflow-hidden">
+        <header className="no-print h-14 shrink-0 border-b border-border bg-card px-2 sm:px-5 flex items-center justify-between gap-1 sm:gap-4">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
+            <Button
+              ref={menuButton}
+              variant="ghost"
+              size="icon"
+              className="shrink-0 lg:hidden"
+              aria-controls="workspace-menu"
+              aria-expanded={mobileOpen}
+              aria-label="Open menu"
+              onClick={() => setMobileOpen(true)}
+            >
+              <Menu className="h-5 w-5" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
               onClick={() => setCollapsed((c) => !c)}
-              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+              className="hidden lg:inline-flex h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             >
               {collapsed ? (
@@ -426,15 +490,15 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
               )}
             </Button>
 
-            <div className="h-4 w-px bg-border" />
+            <div className="hidden h-4 w-px bg-border sm:block" />
 
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="font-medium truncate">F.I Marketing</span>
-              <span className="text-muted-foreground">/</span>
+              <span className="hidden xl:block font-medium truncate">F.I Marketing</span>
+              <span className="hidden xl:block text-muted-foreground">/</span>
               <span className="text-muted-foreground truncate">{activeNavLabel}</span>
             </div>
 
-            <Badge variant={openShift ? 'success' : 'warning'} className="hidden sm:inline-flex">
+            <Badge variant={openShift ? 'success' : 'warning'} className="hidden md:inline-flex">
               <span
                 className={cn(
                   'h-1.5 w-1.5 rounded-full',
@@ -447,14 +511,14 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
             {isTodayLocked && <Badge variant="destructive">Day Locked</Badge>}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {canUsePos && activeTab === 'pos' && (
               <>
                 <button
                   type="button"
                   onClick={() => setOnlineStatus(!isOnline)}
                   className={cn(
-                    'hidden md:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                     isOnline
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
                       : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
@@ -463,17 +527,6 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                   {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
                   {isOnline ? 'Online' : 'Offline'}
                 </button>
-                {offlineQueue.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!isOnline}
-                    onClick={() => syncOfflineQueue()}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Sync ({offlineQueue.length})
-                  </Button>
-                )}
               </>
             )}
 
@@ -507,13 +560,13 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
 
-            <Button variant="outline" size="sm" onClick={logout}>
+            <Button variant="outline" size="sm" className="hidden sm:inline-flex" onClick={logout}>
               Switch Account
             </Button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-6">
+        <main ref={main} className="flex-1 overflow-y-auto p-3 sm:p-6">
           <div className="mx-auto max-w-[1400px]">{children}</div>
         </main>
       </div>
