@@ -4,17 +4,23 @@ import {
   Archive,
   Check,
   CheckCircle2,
+  ChevronsUpDown,
+  CircleDot,
   Cylinder,
+  Download,
   FlaskConical,
-  Package,
+  Layers,
+  Pencil,
   Plus,
+  QrCode,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
-import type { Product, ProductCategory } from '@/types/pos';
+import type { CylinderUnit, CylinderUnitStatus, Product, ProductCategory } from '@/types/pos';
 import { usePosStore } from '@/store/usePosStore';
-import { canRolePerform, getSpaceDiagnostics } from '@/lib/domain';
-import { formatCurrency } from '@/lib/utils';
+import { canRolePerform, CYLINDER_STATUS_META, getSpaceDiagnostics } from '@/lib/domain';
+import { exportToCsv, formatCurrency, getTodayISO } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
@@ -22,12 +28,15 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-
-type SpaceFilter = 'all' | 'gases' | 'accessories' | 'alerts' | 'archived';
+import { TablePagination, usePagination } from '@/components/ui/table-pagination';
+import { TableFilterPopover, type FilterAttributeDef } from '@/components/ui/table-filter-popover';
 
 export function SpacesPage() {
   const {
     products,
+    cylinderUnits,
+    customers,
+    orders,
     batches,
     stockAdjustmentRequests,
     settings,
@@ -35,36 +44,68 @@ export function SpacesPage() {
     updateProduct,
     addProduct,
     archiveOrDeleteProduct,
+    addCylinderUnit,
+    updateCylinderUnit,
+    deleteCylinderUnit,
     submitStockAdjustmentRequest,
     reviewStockAdjustmentRequest,
     logRefillBatch,
   } = usePosStore();
 
-  const [filter, setFilter] = React.useState<SpaceFilter>('all');
+  const [viewMode, setViewMode] = React.useState<'summary' | 'registry'>('summary');
+  const [categoryFilter, setCategoryFilter] = React.useState<'all' | ProductCategory>('all');
+  const [statusFilter, setStatusFilter] = React.useState<'all' | 'active' | 'alerts' | 'archived'>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [sort, setSort] = React.useState<{ key: 'name' | 'full' | 'price'; dir: 'asc' | 'desc' }>({
+    key: 'name',
+    dir: 'asc',
+  });
 
-  // Row-click Edit (Owner) or Adjustment Request (Staff) Modal
+  // Serial/QR Registry filters & modal state
+  const [cylSearch, setCylSearch] = React.useState('');
+  const [cylStatusFilter, setCylStatusFilter] = React.useState<'all' | CylinderUnitStatus>('all');
+  const [cylProdFilter, setCylProdFilter] = React.useState('all');
+  const [showCylModal, setShowCylModal] = React.useState(false);
+  const [editingCyl, setEditingCyl] = React.useState<CylinderUnit | null>(null);
+  const [cylSerial, setCylSerial] = React.useState('');
+  const [cylProductId, setCylProductId] = React.useState('p_med_o2');
+  const [cylStatus, setCylStatus] = React.useState<CylinderUnitStatus>('full');
+  const [cylCustomerId, setCylCustomerId] = React.useState('');
+  const [cylLastInsp, setCylLastInsp] = React.useState(getTodayISO());
+  const [cylNextInsp, setCylNextInsp] = React.useState('2029-12-31');
+  const [cylNotes, setCylNotes] = React.useState('');
+
+  // Row-click Edit (Owner) or Adjustment Request (Staff) Modal (includes all 11 statuses)
   const [selectedProd, setSelectedProd] = React.useState<Product | null>(null);
   const [fullQty, setFullQty] = React.useState(0);
   const [maxFull, setMaxFull] = React.useState(0);
   const [emptyQty, setEmptyQty] = React.useState(0);
   const [maxEmpty, setMaxEmpty] = React.useState(0);
   const [withCustQty, setWithCustQty] = React.useState(0);
+  const [reservedQty, setReservedQty] = React.useState(0);
+  const [soldQty, setSoldQty] = React.useState(0);
+  const [returnedQty, setReturnedQty] = React.useState(0);
+  const [refillingQty, setRefillingQty] = React.useState(0);
+  const [damagedQty, setDamagedQty] = React.useState(0);
+  const [missingQty, setMissingQty] = React.useState(0);
+  const [maintenanceQty, setMaintenanceQty] = React.useState(0);
+  const [cylinderSize, setCylinderSize] = React.useState('50L');
   const [sellPrice, setSellPrice] = React.useState(0);
+  const [purchasePrice, setPurchasePrice] = React.useState(0);
+  const [rentalDepositPrice, setRentalDepositPrice] = React.useState(0);
   const [vatExempt, setVatExempt] = React.useState(false);
   const [reason, setReason] = React.useState('');
 
-  // Add Product Modal (Owner only)
+  // Add Gas Product Modal (Owner only)
   const [showAddProductModal, setShowAddProductModal] = React.useState(false);
   const [newName, setNewName] = React.useState('');
   const [newSku, setNewSku] = React.useState('');
-  const [newCategory, setNewCategory] = React.useState<ProductCategory>('industrial_gas');
-  const [newUnit, setNewUnit] = React.useState('50L Tank');
-  const [newCost, setNewCost] = React.useState(400);
-  const [newSell, setNewSell] = React.useState(700);
-  const [newDeposit, setNewDeposit] = React.useState(5500);
-  const [newRental, setNewRental] = React.useState(120);
-  const [newTrackSpace, setNewTrackSpace] = React.useState(true);
+  const [newCategory, setNewCategory] = React.useState<ProductCategory>('other_gas');
+  const [newSize, setNewSize] = React.useState('50L');
+  const [newCost, setNewCost] = React.useState(450);
+  const [newSell, setNewSell] = React.useState(780);
+  const [newPurchase, setNewPurchase] = React.useState(6000);
+  const [newRental, setNewRental] = React.useState(1400);
   const [newMedical, setNewMedical] = React.useState(false);
   const [newVatExempt, setNewVatExempt] = React.useState(false);
   const [newMaxFull, setNewMaxFull] = React.useState(20);
@@ -87,44 +128,233 @@ export function SpacesPage() {
 
   const activeProducts = products.filter((p) => p.status === 'active');
   const archivedProducts = products.filter((p) => p.status === 'archived');
-  const cylinderProducts = activeProducts.filter((p) => p.trackCylinderSpace);
   const pendingRequests = stockAdjustmentRequests.filter((r) => r.status === 'pending');
 
-  const totals = React.useMemo(() => {
-    let full = 0;
-    let maxF = 0;
-    let empty = 0;
-    let maxE = 0;
-    let onTruck = 0;
-    let withCust = 0;
-    let alerts = 0;
-    for (const p of cylinderProducts) {
-      full += p.currentFullQty;
-      maxF += p.maxFullCapacity;
-      empty += p.currentEmptyQty;
-      maxE += p.maxEmptyCapacity;
-      onTruck += p.onTruckQty;
-      withCust += p.withCustomerQty;
-      const d = getSpaceDiagnostics(p);
-      if (d.isEmptyOverflow || d.hasMissingTankAlert || d.isLowFullStock) alerts++;
+  // 30-day average daily velocity per product
+  const avgDailyByProduct = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    const completed = orders.filter((o) => o.status === 'completed');
+    const uniqueDays = Math.max(1, new Set(completed.map((o) => o.date)).size);
+    for (const o of completed) {
+      for (const item of o.items) {
+        map[item.productId] = (map[item.productId] ?? 0) + item.quantity;
+      }
     }
-    return { full, maxF, empty, maxE, onTruck, withCust, alerts };
-  }, [cylinderProducts]);
+    const out: Record<string, number> = {};
+    for (const [pid, qty] of Object.entries(map)) {
+      out[pid] = Number((qty / uniqueDays).toFixed(1));
+    }
+    return out;
+  }, [orders]);
+
+  const filterAttributes: FilterAttributeDef[] = React.useMemo(
+    () => [
+      {
+        id: 'category',
+        label: 'Gas Category',
+        icon: Layers,
+        options: [
+          { value: 'medical_oxygen', label: 'Medical Oxygen', dotColor: 'bg-[#06B2BC]' },
+          { value: 'industrial_oxygen', label: 'Industrial Oxygen', dotColor: 'bg-[#0684C6]' },
+          { value: 'other_gas', label: 'Other Gas Products', dotColor: 'bg-[#073972]' },
+        ],
+      },
+      {
+        id: 'status',
+        label: 'Stock Status',
+        icon: CircleDot,
+        options: [
+          { value: 'active', label: 'Active', dotColor: 'bg-emerald-500' },
+          { value: 'alerts', label: 'Low Stock / Alerts', dotColor: 'bg-amber-500' },
+          ...(canManageProducts
+            ? [{ value: 'archived', label: 'Archived', dotColor: 'bg-slate-400' }]
+            : []),
+        ],
+      },
+    ],
+    [canManageProducts]
+  );
 
   const filteredProducts = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const source = filter === 'archived' ? archivedProducts : activeProducts;
-    return source.filter((p) => {
-      if (filter === 'gases' && !p.trackCylinderSpace) return false;
-      if (filter === 'accessories' && p.trackCylinderSpace) return false;
-      if (filter === 'alerts') {
+    const source = statusFilter === 'archived' ? archivedProducts : activeProducts;
+    const list = source.filter((p) => {
+      if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
+      if (statusFilter === 'alerts') {
         const d = getSpaceDiagnostics(p);
         if (!d.isEmptyOverflow && !d.hasMissingTankAlert && !d.isLowFullStock) return false;
       }
       if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.cylinderSize.toLowerCase().includes(q)
+      );
     });
-  }, [activeProducts, archivedProducts, filter, searchQuery]);
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sort.key === 'name') cmp = a.name.localeCompare(b.name);
+      else if (sort.key === 'full') cmp = a.currentFullQty - b.currentFullQty;
+      else cmp = a.sellPrice - b.sellPrice;
+      return sort.dir === 'asc' ? cmp : -cmp;
+    });
+  }, [activeProducts, archivedProducts, categoryFilter, statusFilter, searchQuery, sort]);
+
+  const pagination = usePagination(filteredProducts, 10);
+
+  const cylFilterAttributes: FilterAttributeDef[] = React.useMemo(
+    () => [
+      {
+        id: 'status',
+        label: 'Cylinder Status',
+        icon: CircleDot,
+        options: (Object.keys(CYLINDER_STATUS_META) as CylinderUnitStatus[]).map((k) => ({
+          value: k,
+          label: CYLINDER_STATUS_META[k].label,
+          dotColor: CYLINDER_STATUS_META[k].dot,
+        })),
+      },
+      {
+        id: 'product',
+        label: 'Gas Product',
+        icon: Cylinder,
+        options: activeProducts.map((p) => ({ value: p.id, label: `${p.name} (${p.cylinderSize})` })),
+      },
+    ],
+    [activeProducts]
+  );
+
+  const filteredCylinders = React.useMemo(() => {
+    const q = cylSearch.trim().toLowerCase();
+    return cylinderUnits.filter((c) => {
+      if (cylStatusFilter !== 'all' && c.status !== cylStatusFilter) return false;
+      if (cylProdFilter !== 'all' && c.productId !== cylProdFilter) return false;
+      if (!q) return true;
+      return (
+        c.serialNo.toLowerCase().includes(q) ||
+        c.productName.toLowerCase().includes(q) ||
+        (c.customerName ?? '').toLowerCase().includes(q) ||
+        (c.notes ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [cylinderUnits, cylSearch, cylStatusFilter, cylProdFilter]);
+
+  const cylPagination = usePagination(filteredCylinders, 10);
+  const todayIso = getTodayISO();
+
+  const openAddCylModal = () => {
+    setEditingCyl(null);
+    setCylSerial('');
+    setCylProductId(activeProducts[0]?.id ?? 'p_med_o2');
+    setCylStatus('full');
+    setCylCustomerId('');
+    setCylLastInsp(todayIso);
+    setCylNextInsp('2029-12-31');
+    setCylNotes('');
+    setShowCylModal(true);
+  };
+
+  const openEditCylModal = (c: CylinderUnit) => {
+    setEditingCyl(c);
+    setCylSerial(c.serialNo);
+    setCylProductId(c.productId);
+    setCylStatus(c.status);
+    setCylCustomerId(c.customerId ?? '');
+    setCylLastInsp(c.lastInspectionDate);
+    setCylNextInsp(c.nextInspectionDate);
+    setCylNotes(c.notes ?? '');
+    setShowCylModal(true);
+  };
+
+  const handleSaveCylModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const prod = products.find((p) => p.id === cylProductId) ?? products[0];
+    const cust = customers.find((c) => c.id === cylCustomerId);
+    if (editingCyl) {
+      const res = updateCylinderUnit(editingCyl.id, {
+        productId: prod.id,
+        productName: prod.name,
+        cylinderSize: prod.cylinderSize,
+        status: cylStatus,
+        customerId: cust?.id,
+        customerName: cust?.name,
+        lastInspectionDate: cylLastInsp,
+        nextInspectionDate: cylNextInsp,
+        notes: cylNotes.trim() || undefined,
+      });
+      if (res.ok) {
+        setNotice({ type: 'success', text: `Updated cylinder ${editingCyl.serialNo}.` });
+        setShowCylModal(false);
+      } else {
+        setNotice({ type: 'error', text: res.error ?? 'Could not update cylinder.' });
+      }
+      return;
+    }
+    const res = addCylinderUnit({
+      serialNo: cylSerial,
+      productId: prod.id,
+      productName: prod.name,
+      cylinderSize: prod.cylinderSize,
+      status: cylStatus,
+      customerId: cust?.id,
+      customerName: cust?.name,
+      lastInspectionDate: cylLastInsp,
+      nextInspectionDate: cylNextInsp,
+      notes: cylNotes.trim() || undefined,
+    });
+    if (res.ok) {
+      setNotice({ type: 'success', text: `Registered cylinder ${res.data?.serialNo}.` });
+      setShowCylModal(false);
+    } else {
+      setNotice({ type: 'error', text: res.error ?? 'Could not register cylinder.' });
+    }
+  };
+
+  const handleExportInventoryCsv = () => {
+    if (viewMode === 'registry') {
+      exportToCsv(
+        `fi-marketing-cylinders-${todayIso}.csv`,
+        ['Serial / QR #', 'Gas Product', 'Size', 'Status', 'Assigned Customer', 'Last Inspection', 'Next Inspection', 'Notes'],
+        filteredCylinders.map((c) => [
+          c.serialNo,
+          c.productName,
+          c.cylinderSize,
+          CYLINDER_STATUS_META[c.status].label,
+          c.customerName ?? 'Depot',
+          c.lastInspectionDate,
+          c.nextInspectionDate,
+          c.notes ?? '',
+        ])
+      );
+      return;
+    }
+    exportToCsv(
+      `fi-marketing-inventory-${todayIso}.csv`,
+      ['SKU', 'Gas Product', 'Size', 'Full', 'Max Full', 'Empty', 'Max Empty', 'In Transit', 'Borrowed', 'Reserved', 'Damaged', 'Missing', 'Maintenance', 'Unit Price'],
+      filteredProducts.map((p) => [
+        p.sku,
+        p.name,
+        p.cylinderSize,
+        p.currentFullQty,
+        p.maxFullCapacity,
+        p.currentEmptyQty,
+        p.maxEmptyCapacity,
+        p.onTruckQty,
+        p.withCustomerQty,
+        p.reservedQty ?? 0,
+        p.damagedQty ?? 0,
+        p.missingQty ?? 0,
+        p.maintenanceQty ?? 0,
+        p.sellPrice,
+      ])
+    );
+  };
+
+  const toggleSort = (key: 'name' | 'full' | 'price') => {
+    setSort((prev) =>
+      prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
+    );
+  };
 
   const openRowModal = (p: Product) => {
     setSelectedProd(p);
@@ -133,7 +363,17 @@ export function SpacesPage() {
     setEmptyQty(p.currentEmptyQty);
     setMaxEmpty(p.maxEmptyCapacity);
     setWithCustQty(p.withCustomerQty);
+    setReservedQty(p.reservedQty ?? 0);
+    setSoldQty(p.soldQty ?? 0);
+    setReturnedQty(p.returnedQty ?? 0);
+    setRefillingQty(p.refillingQty ?? 0);
+    setDamagedQty(p.damagedQty ?? 0);
+    setMissingQty(p.missingQty ?? 0);
+    setMaintenanceQty(p.maintenanceQty ?? 0);
+    setCylinderSize(p.cylinderSize);
     setSellPrice(p.sellPrice);
+    setPurchasePrice(p.purchasePrice);
+    setRentalDepositPrice(p.rentalDepositPrice);
     setVatExempt(p.vatExempt);
     setReason('');
   };
@@ -144,12 +384,23 @@ export function SpacesPage() {
       const res = updateProduct(
         selectedProd.id,
         {
+          cylinderSize,
+          unitLabel: `${cylinderSize} Tank`,
           currentFullQty: fullQty,
           maxFullCapacity: maxFull,
           currentEmptyQty: emptyQty,
           maxEmptyCapacity: maxEmpty,
           withCustomerQty: withCustQty,
+          reservedQty,
+          soldQty,
+          returnedQty,
+          refillingQty,
+          damagedQty,
+          missingQty,
+          maintenanceQty,
           sellPrice,
+          purchasePrice,
+          rentalDepositPrice,
           vatExempt,
         },
         reason || 'Owner manual adjustment'
@@ -169,7 +420,7 @@ export function SpacesPage() {
       });
       setNotice(
         res.ok
-          ? { type: 'success', text: `Submitted count adjustment request for ${selectedProd.name} to Owner.` }
+          ? { type: 'success', text: `Submitted count request for ${selectedProd.name} to Owner.` }
           : { type: 'error', text: res.error ?? 'Request failed' }
       );
       if (res.ok) setSelectedProd(null);
@@ -196,26 +447,27 @@ export function SpacesPage() {
       name: newName,
       sku: newSku,
       category: newCategory,
-      unitLabel: newUnit,
+      cylinderSize: newSize.trim() || '50L',
+      unitLabel: `${newSize.trim() || '50L'} Tank`,
       costPrice: newCost,
       sellPrice: newSell,
-      depositPrice: newTrackSpace ? newDeposit : newSell,
-      rentalPrice: newTrackSpace ? newRental : 0,
+      purchasePrice: newPurchase,
+      rentalDepositPrice: newRental,
       isMedicalGrade: newMedical,
       vatExempt: newVatExempt,
-      trackCylinderSpace: newTrackSpace,
-      maxFullCapacity: newTrackSpace ? newMaxFull : 0,
-      currentFullQty: newTrackSpace ? newInitFull : 0,
-      maxEmptyCapacity: newTrackSpace ? newMaxEmpty : 0,
-      currentEmptyQty: newTrackSpace ? newInitEmpty : 0,
+      trackCylinderSpace: true,
+      maxFullCapacity: newMaxFull,
+      currentFullQty: newInitFull,
+      maxEmptyCapacity: newMaxEmpty,
+      currentEmptyQty: newInitEmpty,
       onTruckQty: 0,
       withCustomerQty: 0,
     });
     if (!res.ok) {
-      setNotice({ type: 'error', text: res.error ?? 'Could not add product' });
+      setNotice({ type: 'error', text: res.error ?? 'Could not add gas product' });
       return;
     }
-    setNotice({ type: 'success', text: `Added new product: ${res.data!.name}.` });
+    setNotice({ type: 'success', text: `Added gas product: ${res.data!.name}.` });
     setNewName('');
     setNewSku('');
     setShowAddProductModal(false);
@@ -240,30 +492,49 @@ export function SpacesPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight">
-            {canManageProducts ? 'Full & Empty Spaces' : 'Operational Stock & Count Requests'}
+            {canManageProducts ? 'Products & Inventory' : 'Gas Stock & Count Requests'}
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {canManageProducts
-              ? 'Click any product row to edit counts, capacities, pricing, or archive. Approve Staff count requests below.'
-              : 'View live stock availability. Click any cylinder row to submit a physical count adjustment request to the Owner.'}
+            Medical Oxygen, Industrial Oxygen, and Other Gas cylinders. Click any row to edit counts, sizes, and pricing.
           </p>
         </div>
-        {canManageProducts && (
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => setShowAddProductModal(true)}>
-              <Plus className="h-4 w-4" />
-              Add Product
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Inventory view"
+            value={viewMode}
+            onChange={(e) => setViewMode(e.target.value as 'summary' | 'registry')}
+            className="h-9 w-52 text-xs font-medium"
+          >
+            <option value="summary">Gas Stock Summary ({activeProducts.length})</option>
+            <option value="registry">Cylinder Serial Registry ({cylinderUnits.length})</option>
+          </Select>
+          <Button variant="outline" size="sm" onClick={handleExportInventoryCsv}>
+            <Download className="h-4 w-4" />
+            Export CSV
+          </Button>
+          {canManageProducts && viewMode === 'summary' && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setShowBatchModal(true)}>
+                <FlaskConical className="h-4 w-4" />
+                Add Refill Batch
+              </Button>
+              <Button size="sm" onClick={() => setShowAddProductModal(true)}>
+                <Plus className="h-4 w-4" />
+                Add Gas Product
+              </Button>
+            </>
+          )}
+          {canManageProducts && viewMode === 'registry' && (
+            <Button size="sm" onClick={openAddCylModal}>
+              <QrCode className="h-4 w-4" />
+              Register Cylinder
             </Button>
-            <Button size="sm" onClick={() => setShowBatchModal(true)}>
-              <FlaskConical className="h-4 w-4" />
-              Add Refill Batch
-            </Button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -277,7 +548,7 @@ export function SpacesPage() {
         </Alert>
       )}
 
-      {/* Pending Staff Stock Adjustment Requests (Owner Approval Queue) */}
+      {/* Pending Staff Count Requests */}
       {pendingRequests.length > 0 && (
         <Card className="border-amber-300 dark:border-amber-900/60">
           <CardHeader className="pb-3">
@@ -337,196 +608,301 @@ export function SpacesPage() {
         </Card>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Total Full Stock</CardDescription>
-            <CardTitle className="text-xl text-primary">
-              {totals.full} / {totals.maxF}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">Ready-to-sell full cylinders</CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Total Empty Space</CardDescription>
-            <CardTitle className="text-xl">
-              {totals.empty} / {totals.maxE}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">Returned empties waiting for refill</CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Outside Depot</CardDescription>
-            <CardTitle className="text-xl">
-              {totals.onTruck} truck · {totals.withCust} cust
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">On delivery truck or customer loan</CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Space &amp; Stock Alerts</CardDescription>
-            <CardTitle
-              className={`text-xl ${
-                totals.alerts > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {totals.alerts === 0 ? 'All Balanced' : `${totals.alerts} Product(s)`}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">Low stock, overflow, or missing tanks</CardContent>
-        </Card>
-      </div>
-
-      {/* Clickable Inventory Table (Clean Counts, No Percentage Bars) */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ['all', `Active (${activeProducts.length})`],
-                  ['gases', `Gas Cylinders (${cylinderProducts.length})`],
-                  ['accessories', `Accessories (${activeProducts.length - cylinderProducts.length})`],
-                  ['alerts', `Alerts (${totals.alerts})`],
-                  ...(canManageProducts ? ([['archived', `Archived (${archivedProducts.length})`]] as Array<[SpaceFilter, string]>) : []),
-                ] as Array<[SpaceFilter, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setFilter(key)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                    filter === key
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-muted/60 text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
+      {/* VIEW 1: GAS STOCK SUMMARY TABLE */}
+      {viewMode === 'summary' && (
+      <div className="rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-64">
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-              <Input
+              <input
+                type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter product or SKU..."
-                className="pl-8 h-8 text-xs"
+                placeholder="Search gas products..."
+                className="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
               />
             </div>
+            <TableFilterPopover
+              attributes={filterAttributes}
+              values={{ category: categoryFilter, status: statusFilter }}
+              onChange={(attrId, val) => {
+                if (attrId === 'category') setCategoryFilter(val as 'all' | ProductCategory);
+                else if (attrId === 'status') {
+                  setStatusFilter(val as 'all' | 'active' | 'alerts' | 'archived');
+                }
+              }}
+              onClearAll={() => {
+                setCategoryFilter('all');
+                setStatusFilter('all');
+              }}
+            />
           </div>
-        </CardHeader>
-        <CardContent>
+          <span className="text-xs text-muted-foreground">
+            Click any row to edit cylinder stock &amp; pricing
+          </span>
+        </div>
+
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="pl-4">SKU</TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort('name')}
+                  className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+                >
+                  Gas Product
+                  <ChevronsUpDown className="h-3.5 w-3.5 opacity-60" />
+                </button>
+              </TableHead>
+              <TableHead>Size</TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort('full')}
+                  className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+                >
+                  Full Tanks
+                  <ChevronsUpDown className="h-3.5 w-3.5 opacity-60" />
+                </button>
+              </TableHead>
+              <TableHead>Empty Tanks</TableHead>
+              <TableHead className="text-right">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('price')}
+                  className="inline-flex items-center gap-1 hover:text-foreground transition-colors ml-auto"
+                >
+                  Unit Price
+                  <ChevronsUpDown className="h-3.5 w-3.5 opacity-60" />
+                </button>
+              </TableHead>
+              <TableHead className="text-right">Avg. Sales / Day</TableHead>
+              <TableHead className="text-right pr-4">Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {pagination.paginatedItems.map((p) => {
+              const diag = getSpaceDiagnostics(p);
+              let statusBadge = { dot: 'bg-emerald-500', label: 'Balanced' };
+              if (p.status === 'archived') {
+                statusBadge = { dot: 'bg-slate-400', label: 'Archived' };
+              } else if (diag.isEmptyOverflow) {
+                statusBadge = { dot: 'bg-rose-500', label: 'Empty Overflow' };
+              } else if (diag.hasMissingTankAlert) {
+                statusBadge = { dot: 'bg-rose-500', label: `Missing: ${diag.missingTanks}` };
+              } else if (diag.isLowFullStock) {
+                statusBadge = { dot: 'bg-amber-500', label: 'Low Stock' };
+              }
+
+              return (
+                <TableRow
+                  key={p.id}
+                  tabIndex={0}
+                  role="button"
+                  onClick={() => openRowModal(p)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openRowModal(p);
+                    }
+                  }}
+                  className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <TableCell className="pl-4 text-xs text-muted-foreground tabular-nums">
+                    {p.sku}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-primary">
+                        <Cylinder className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="font-medium text-sm text-foreground">{p.name}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {p.isMedicalGrade ? 'Medical Grade' : 'Industrial / Gas'}
+                          {p.vatExempt ? ' · VAT-Exempt' : ' · VATable'}
+                        </div>
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{p.cylinderSize}</TableCell>
+                  <TableCell className="tabular-nums">
+                    <span
+                      className={`text-sm font-semibold ${
+                        diag.isLowFullStock
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-foreground'
+                      }`}
+                    >
+                      {p.currentFullQty} / {p.maxFullCapacity}
+                    </span>
+                  </TableCell>
+                  <TableCell className="tabular-nums">
+                    <span
+                      className={`text-sm font-semibold ${
+                        diag.isEmptyOverflow ? 'text-destructive' : 'text-foreground'
+                      }`}
+                    >
+                      {p.currentEmptyQty} / {p.maxEmptyCapacity}
+                    </span>
+                  </TableCell>
+                  <TableCell className="text-right font-semibold text-sm tabular-nums">
+                    {formatCurrency(p.sellPrice, settings.currencySymbol)}
+                  </TableCell>
+                  <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                    {avgDailyByProduct[p.id] ?? 0} / day
+                  </TableCell>
+                  <TableCell className="text-right pr-4">
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-0.5 text-xs font-medium text-foreground whitespace-nowrap">
+                      <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
+                      {statusBadge.label}
+                    </span>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+            {pagination.paginatedItems.length === 0 && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={8} className="text-center text-sm text-muted-foreground py-10">
+                  No gas products match your current filter.
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+
+        <TablePagination
+          page={pagination.page}
+          pageSize={pagination.pageSize}
+          totalItems={pagination.totalItems}
+          itemLabel="gas products"
+          onPageChange={pagination.setPage}
+          className="rounded-b-xl"
+        />
+      </div>
+      )}
+
+      {/* VIEW 2: CYLINDER SERIAL / QR / BARCODE REGISTRY (11 Statuses) */}
+      {viewMode === 'registry' && (
+        <div className="rounded-xl border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-72">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={cylSearch}
+                  onChange={(e) => setCylSearch(e.target.value)}
+                  placeholder="Scan barcode / search serial #, customer..."
+                  className="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                />
+              </div>
+              <TableFilterPopover
+                attributes={cylFilterAttributes}
+                values={{ status: cylStatusFilter, product: cylProdFilter }}
+                onChange={(attrId, val) => {
+                  if (attrId === 'status') setCylStatusFilter(val as 'all' | CylinderUnitStatus);
+                  else if (attrId === 'product') setCylProdFilter(val);
+                }}
+                onClearAll={() => {
+                  setCylStatusFilter('all');
+                  setCylProdFilter('all');
+                }}
+              />
+            </div>
+            <span className="text-xs text-muted-foreground">
+              Tracks all 11 cylinder statuses &amp; hydro-test inspection dates
+            </span>
+          </div>
+
           <Table>
             <TableHeader>
-              <TableRow>
-                <TableHead>Product</TableHead>
-                <TableHead>Full Stock (Full / Max)</TableHead>
-                <TableHead>Empty Space (Empty / Max)</TableHead>
-                <TableHead>Outside Depot</TableHead>
-                <TableHead className="text-right">Unit Price</TableHead>
-                <TableHead className="text-right">Status</TableHead>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="pl-4">Serial / QR #</TableHead>
+                <TableHead>Gas Product</TableHead>
+                <TableHead>Size</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Assigned / Location</TableHead>
+                <TableHead>Next Inspection</TableHead>
+                <TableHead className="text-right pr-4">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredProducts.map((p) => {
-                const diag = getSpaceDiagnostics(p);
-                let statusBadge: { variant: 'success' | 'warning' | 'destructive' | 'secondary' | 'outline'; dot: string; label: string } = {
-                  variant: 'success',
-                  dot: 'bg-emerald-500',
-                  label: 'Balanced',
-                };
-                if (p.status === 'archived') {
-                  statusBadge = { variant: 'secondary', dot: 'bg-slate-400', label: 'Archived' };
-                } else if (!p.trackCylinderSpace) {
-                  statusBadge = { variant: 'outline', dot: 'bg-slate-400', label: 'Accessory' };
-                } else if (diag.capacityUnconfigured) {
-                  statusBadge = { variant: 'secondary', dot: 'bg-slate-400', label: 'Unconfigured' };
-                } else if (diag.isEmptyOverflow) {
-                  statusBadge = { variant: 'destructive', dot: 'bg-red-500', label: 'Empty Overflow' };
-                } else if (diag.hasMissingTankAlert) {
-                  statusBadge = { variant: 'destructive', dot: 'bg-red-500', label: `Missing: ${diag.missingTanks}` };
-                } else if (diag.isLowFullStock) {
-                  statusBadge = { variant: 'warning', dot: 'bg-amber-500', label: 'Low Stock' };
-                }
-
-                return (
-                  <TableRow
-                    key={p.id}
-                    tabIndex={0}
-                    role="button"
-                    onClick={() => openRowModal(p)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openRowModal(p);
-                      }
-                    }}
-                    className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <TableCell>
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-primary">
-                          {p.trackCylinderSpace ? <Cylinder className="h-4 w-4" /> : <Package className="h-4 w-4" />}
-                        </div>
-                        <div>
-                          <div className="font-semibold text-sm">{p.name}</div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {p.sku} · {p.unitLabel}
-                            {p.isMedicalGrade && ' · Medical'}
-                            {p.vatExempt && ' · VAT-Ex'}
-                          </div>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {p.trackCylinderSpace && !diag.capacityUnconfigured ? (
-                        <span className={`text-sm font-semibold ${diag.isLowFullStock ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>
-                          {p.currentFullQty} / {p.maxFullCapacity}
+              {cylPagination.paginatedItems.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center py-10 text-sm text-muted-foreground">
+                    No serialized cylinders match your filter.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                cylPagination.paginatedItems.map((c) => {
+                  const meta = CYLINDER_STATUS_META[c.status];
+                  const overdueInsp = c.nextInspectionDate < todayIso;
+                  return (
+                    <TableRow key={c.id}>
+                      <TableCell className="pl-4 font-mono text-xs font-semibold">
+                        {c.serialNo}
+                      </TableCell>
+                      <TableCell className="font-medium text-sm">{c.productName}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{c.cylinderSize}</TableCell>
+                      <TableCell>
+                        <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-0.5 text-xs font-medium text-foreground whitespace-nowrap">
+                          <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                          {meta.label}
                         </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">{p.trackCylinderSpace ? '0 / 0' : 'Not tracked'}</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {p.trackCylinderSpace && !diag.capacityUnconfigured ? (
-                        <span className={`text-sm font-semibold ${diag.isEmptyOverflow ? 'text-destructive' : 'text-foreground'}`}>
-                          {p.currentEmptyQty} / {p.maxEmptyCapacity}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {c.customerName || 'Main Depot'}
+                      </TableCell>
+                      <TableCell className="text-xs tabular-nums">
+                        <span className={overdueInsp ? 'text-destructive font-semibold' : 'text-muted-foreground'}>
+                          {c.nextInspectionDate}
+                          {overdueInsp ? ' (Overdue)' : ''}
                         </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">{p.trackCylinderSpace ? '0 / 0' : '-'}</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {p.trackCylinderSpace ? (
-                        <span>
-                          <strong>{p.onTruckQty}</strong> truck · <strong>{p.withCustomerQty}</strong> cust
-                        </span>
-                      ) : (
-                        '-'
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold text-sm">
-                      {formatCurrency(p.sellPrice, settings.currencySymbol)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Badge variant={statusBadge.variant}>
-                        <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
-                        {statusBadge.label}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+                      </TableCell>
+                      <TableCell className="text-right pr-4 space-x-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditCylModal(c)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                        {canManageProducts && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Delete cylinder ${c.serialNo}?`)) {
+                                deleteCylinderUnit(c.id);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-destructive hover:underline"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
             </TableBody>
           </Table>
-        </CardContent>
-      </Card>
+
+          <TablePagination
+            page={cylPagination.page}
+            pageSize={cylPagination.pageSize}
+            totalItems={cylPagination.totalItems}
+            itemLabel="cylinders"
+            onPageChange={cylPagination.setPage}
+            className="rounded-b-xl"
+          />
+        </div>
+      )}
 
       {/* Medical & Gas Refill Batch History */}
       <Card>
@@ -541,7 +917,7 @@ export function SpacesPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Date</TableHead>
-                <TableHead>Product</TableHead>
+                <TableHead>Gas Product</TableHead>
                 <TableHead>Qty</TableHead>
                 <TableHead>Batch / Lot No.</TableHead>
                 <TableHead>Hydro-Test Exp.</TableHead>
@@ -564,7 +940,7 @@ export function SpacesPage() {
         </CardContent>
       </Card>
 
-      {/* Modal: Owner Edit OR Staff Count Adjustment Request */}
+      {/* Modal 1: Click-Row Edit (Owner) or Adjustment Request (Staff) */}
       <Dialog
         open={Boolean(selectedProd)}
         onOpenChange={(open) => {
@@ -572,31 +948,27 @@ export function SpacesPage() {
         }}
         title={
           canManageProducts
-            ? `Edit Product & Spaces: ${selectedProd?.name ?? ''}`
+            ? `Edit Gas Product & Spaces: ${selectedProd?.name ?? ''}`
             : `Submit Count Adjustment Request: ${selectedProd?.name ?? ''}`
         }
-        description={
-          canManageProducts
-            ? 'Changes are logged in stock movements and the audit trail. Referenced products are archived instead of deleted.'
-            : 'Enter your physical rack count. The Owner will review and approve the stock adjustment.'
-        }
+        className="max-w-xl"
       >
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-medium block mb-1">
-                {canManageProducts ? 'Current Full Stock' : 'Physical Full Count'}
+                {canManageProducts ? 'Quantity of Full Tanks' : 'Physical Full Tanks'}
               </label>
               <Input type="number" min={0} value={fullQty} onChange={(e) => setFullQty(Number(e.target.value) || 0)} />
             </div>
             <div>
               <label className="text-xs font-medium block mb-1">
-                {canManageProducts ? 'Current Empty Space' : 'Physical Empty Count'}
+                {canManageProducts ? 'Quantity of Empty Tanks' : 'Physical Empty Tanks'}
               </label>
               <Input type="number" min={0} value={emptyQty} onChange={(e) => setEmptyQty(Number(e.target.value) || 0)} />
             </div>
 
-            {canManageProducts && selectedProd?.trackCylinderSpace && (
+            {canManageProducts && (
               <>
                 <div>
                   <label className="text-xs font-medium block mb-1">Max Full Capacity</label>
@@ -607,26 +979,71 @@ export function SpacesPage() {
                   <Input type="number" min={0} value={maxEmpty} onChange={(e) => setMaxEmpty(Number(e.target.value) || 0)} />
                 </div>
                 <div>
+                  <label className="text-xs font-medium block mb-1">Cylinder Size</label>
+                  <Input value={cylinderSize} onChange={(e) => setCylinderSize(e.target.value)} />
+                </div>
+                <div>
                   <label className="text-xs font-medium block mb-1">Out With Customers</label>
                   <Input type="number" min={0} value={withCustQty} onChange={(e) => setWithCustQty(Number(e.target.value) || 0)} />
                 </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Refill / Exchange Price ({settings.currencySymbol})</label>
+                  <Input type="number" min={0} value={sellPrice} onChange={(e) => setSellPrice(Number(e.target.value) || 0)} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Cylinder Purchase Price ({settings.currencySymbol})</label>
+                  <Input type="number" min={0} value={purchasePrice} onChange={(e) => setPurchasePrice(Number(e.target.value) || 0)} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Rental / Deposit Fee ({settings.currencySymbol})</label>
+                  <Input type="number" min={0} value={rentalDepositPrice} onChange={(e) => setRentalDepositPrice(Number(e.target.value) || 0)} />
+                </div>
               </>
-            )}
-
-            {canManageProducts && (
-              <div>
-                <label className="text-xs font-medium block mb-1">
-                  Unit Sell Price ({settings.currencySymbol})
-                </label>
-                <Input type="number" min={0} value={sellPrice} onChange={(e) => setSellPrice(Number(e.target.value) || 0)} />
-              </div>
             )}
           </div>
 
           {canManageProducts && (
+            <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-foreground">
+                Extended Cylinder Status Breakdown (11-Status Inventory)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Reserved</label>
+                  <Input type="number" min={0} value={reservedQty} onChange={(e) => setReservedQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Sold</label>
+                  <Input type="number" min={0} value={soldQty} onChange={(e) => setSoldQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Returned</label>
+                  <Input type="number" min={0} value={returnedQty} onChange={(e) => setReturnedQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Refilling</label>
+                  <Input type="number" min={0} value={refillingQty} onChange={(e) => setRefillingQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Damaged</label>
+                  <Input type="number" min={0} value={damagedQty} onChange={(e) => setDamagedQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Missing</label>
+                  <Input type="number" min={0} value={missingQty} onChange={(e) => setMissingQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Maintenance</label>
+                  <Input type="number" min={0} value={maintenanceQty} onChange={(e) => setMaintenanceQty(Number(e.target.value) || 0)} className="h-8 text-xs" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {canManageProducts && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={vatExempt} onChange={(e) => setVatExempt(e.target.checked)} />
-              VAT-Exempt Product
+              VAT-Exempt Gas Product (Medical Oxygen)
             </label>
           )}
 
@@ -635,7 +1052,7 @@ export function SpacesPage() {
               {canManageProducts ? 'Audit Note / Reason' : 'Reason for Count Adjustment (Required)'}
             </label>
             <Input
-              placeholder="e.g., Physical end-of-shift cylinder rack count"
+              placeholder="e.g., Physical rack count check"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
@@ -660,108 +1077,184 @@ export function SpacesPage() {
         </div>
       </Dialog>
 
-      {/* Modal: Add Product (Owner Only) */}
+      {/* Modal 4: Register / Edit Serialized Cylinder */}
+      <Dialog
+        open={showCylModal}
+        onOpenChange={(open) => {
+          setShowCylModal(open);
+          if (!open) setEditingCyl(null);
+        }}
+        title={editingCyl ? `Edit Cylinder: ${editingCyl.serialNo}` : 'Register Serialized Cylinder'}
+        description="Assign a unique serial number, QR code, or barcode and track its status & hydro-test schedule."
+      >
+        <form onSubmit={handleSaveCylModal} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Serial / QR / Barcode *</label>
+              <Input
+                value={cylSerial}
+                onChange={(e) => setCylSerial(e.target.value)}
+                placeholder="e.g., FIM-MO2-00105"
+                disabled={Boolean(editingCyl)}
+                required
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Gas Product</label>
+              <Select value={cylProductId} onChange={(e) => setCylProductId(e.target.value)}>
+                {activeProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.cylinderSize})
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Cylinder Status (11 Statuses)</label>
+              <Select
+                value={cylStatus}
+                onChange={(e) => setCylStatus(e.target.value as CylinderUnitStatus)}
+              >
+                {(Object.keys(CYLINDER_STATUS_META) as CylinderUnitStatus[]).map((k) => (
+                  <option key={k} value={k}>
+                    {CYLINDER_STATUS_META[k].label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Assigned Customer (optional)</label>
+              <Select value={cylCustomerId} onChange={(e) => setCylCustomerId(e.target.value)}>
+                <option value="">Main Depot / Unassigned</option>
+                {customers
+                  .filter((c) => c.type !== 'walk_in')
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Last Hydro-Test</label>
+              <Input type="date" value={cylLastInsp} onChange={(e) => setCylLastInsp(e.target.value)} />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Next Inspection Due</label>
+              <Input type="date" value={cylNextInsp} onChange={(e) => setCylNextInsp(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-medium block mb-1">Notes</label>
+            <Input value={cylNotes} onChange={(e) => setCylNotes(e.target.value)} placeholder="Valve check, condition, location notes" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setShowCylModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">{editingCyl ? 'Save Changes' : 'Register Cylinder'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Modal 2: Add Gas Product (Strictly Gas Products Only) */}
       <Dialog
         open={showAddProductModal}
         onOpenChange={setShowAddProductModal}
-        title="Add New Gas or Accessory Product"
+        title="Add Gas Product"
+        description="Configure Medical Oxygen, Industrial Oxygen, or Other Gas cylinder sizes, capacities, and pricing."
         className="max-w-xl"
       >
         <form onSubmit={handleAddProductSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-medium block mb-1">Product Name</label>
-              <Input placeholder="e.g., Argon Gas (50L)" value={newName} onChange={(e) => setNewName(e.target.value)} required />
+              <label className="text-xs font-medium block mb-1">Gas Product Name</label>
+              <Input placeholder="e.g., Acetylene Gas" value={newName} onChange={(e) => setNewName(e.target.value)} required />
             </div>
             <div>
               <label className="text-xs font-medium block mb-1">SKU Code</label>
-              <Input placeholder="e.g., IND-AR-50L" value={newSku} onChange={(e) => setNewSku(e.target.value)} />
+              <Input placeholder="e.g., GAS-AC-40L" value={newSku} onChange={(e) => setNewSku(e.target.value)} />
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Category</label>
+              <label className="text-xs font-medium block mb-1">Gas Category</label>
               <Select
                 value={newCategory}
                 onChange={(e) => {
                   const cat = e.target.value as ProductCategory;
                   setNewCategory(cat);
-                  setNewTrackSpace(cat !== 'accessory');
-                  setNewMedical(cat === 'medical_gas');
-                  setNewVatExempt(cat === 'medical_gas');
+                  setNewMedical(cat === 'medical_oxygen');
+                  setNewVatExempt(cat === 'medical_oxygen');
                 }}
               >
-                <option value="medical_gas">Medical Gas</option>
-                <option value="industrial_gas">Industrial Gas</option>
-                <option value="lpg">LPG</option>
-                <option value="cylinder_unit">Cylinder Unit</option>
-                <option value="accessory">Accessory</option>
+                <option value="medical_oxygen">Medical Oxygen</option>
+                <option value="industrial_oxygen">Industrial Oxygen</option>
+                <option value="other_gas">Other Available Gas</option>
               </Select>
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Unit Label</label>
-              <Input value={newUnit} onChange={(e) => setNewUnit(e.target.value)} required />
+              <label className="text-xs font-medium block mb-1">Cylinder Size</label>
+              <Input placeholder="e.g., 50L, 10L, 25kg, 50kg" value={newSize} onChange={(e) => setNewSize(e.target.value)} required />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
-              <label className="text-xs font-medium block mb-1">Cost</label>
+              <label className="text-xs font-medium block mb-1">Cost ({settings.currencySymbol})</label>
               <Input type="number" min={0} value={newCost} onChange={(e) => setNewCost(Number(e.target.value) || 0)} />
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Sell</label>
+              <label className="text-xs font-medium block mb-1">Refill / Exch.</label>
               <Input type="number" min={0} value={newSell} onChange={(e) => setNewSell(Number(e.target.value) || 0)} required />
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Deposit</label>
-              <Input type="number" min={0} value={newDeposit} onChange={(e) => setNewDeposit(Number(e.target.value) || 0)} disabled={!newTrackSpace} />
+              <label className="text-xs font-medium block mb-1">Cyl. Purchase</label>
+              <Input type="number" min={0} value={newPurchase} onChange={(e) => setNewPurchase(Number(e.target.value) || 0)} />
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Rental</label>
-              <Input type="number" min={0} value={newRental} onChange={(e) => setNewRental(Number(e.target.value) || 0)} disabled={!newTrackSpace} />
+              <label className="text-xs font-medium block mb-1">Rental / Dep.</label>
+              <Input type="number" min={0} value={newRental} onChange={(e) => setNewRental(Number(e.target.value) || 0)} />
             </div>
           </div>
 
-          {newTrackSpace && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 border-t border-border pt-3">
-              <div>
-                <label className="text-xs font-medium block mb-1">Initial Full</label>
-                <Input type="number" min={0} value={newInitFull} onChange={(e) => setNewInitFull(Number(e.target.value) || 0)} />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Max Full</label>
-                <Input type="number" min={0} value={newMaxFull} onChange={(e) => setNewMaxFull(Number(e.target.value) || 0)} />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Initial Empty</label>
-                <Input type="number" min={0} value={newInitEmpty} onChange={(e) => setNewInitEmpty(Number(e.target.value) || 0)} />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Max Empty</label>
-                <Input type="number" min={0} value={newMaxEmpty} onChange={(e) => setNewMaxEmpty(Number(e.target.value) || 0)} />
-              </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 border-t border-border pt-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Full Tanks</label>
+              <Input type="number" min={0} value={newInitFull} onChange={(e) => setNewInitFull(Number(e.target.value) || 0)} />
             </div>
-          )}
+            <div>
+              <label className="text-xs font-medium block mb-1">Max Full Cap.</label>
+              <Input type="number" min={0} value={newMaxFull} onChange={(e) => setNewMaxFull(Number(e.target.value) || 0)} />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Empty Tanks</label>
+              <Input type="number" min={0} value={newInitEmpty} onChange={(e) => setNewInitEmpty(Number(e.target.value) || 0)} />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Max Empty Cap.</label>
+              <Input type="number" min={0} value={newMaxEmpty} onChange={(e) => setNewMaxEmpty(Number(e.target.value) || 0)} />
+            </div>
+          </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setShowAddProductModal(false)}>Cancel</Button>
-            <Button type="submit">Add Product</Button>
+            <Button type="submit">Add Gas Product</Button>
           </div>
         </form>
       </Dialog>
 
-      {/* Modal: Add Refill Batch (Owner Only) */}
-      <Dialog
-        open={showBatchModal}
-        onOpenChange={setShowBatchModal}
-        title="Log Refill Intake & Medical Batch"
-      >
+      {/* Modal 3: Add Refill Batch */}
+      <Dialog open={showBatchModal} onOpenChange={setShowBatchModal} title="Log Refill Intake & Medical Batch">
         <form onSubmit={handleBatchSubmit} className="space-y-3">
           <div>
             <label className="text-xs font-medium block mb-1">Gas Product</label>
             <Select value={batchProductId} onChange={(e) => setBatchProductId(e.target.value)}>
-              {cylinderProducts.map((p) => (
+              {activeProducts.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} (Empty: {p.currentEmptyQty})
+                  {p.name} ({p.cylinderSize} · Empty: {p.currentEmptyQty})
                 </option>
               ))}
             </Select>

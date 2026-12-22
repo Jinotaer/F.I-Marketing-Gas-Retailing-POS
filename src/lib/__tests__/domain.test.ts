@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateDiscountAmount,
   calculateOrderTotals,
   canRolePerform,
+  computeArAging,
   computeFinancialSummary,
+  CYLINDER_STATUS_META,
   findReceiptGaps,
   generateSalesForecast,
   getGpsStatus,
   getSpaceDiagnostics,
   hasOrderSubmissionId,
+  hasUserPermission,
   isProductReferencedInOrders,
   reconcileDeliveryTrip,
 } from '@/lib/domain';
@@ -60,13 +64,26 @@ describe('F.I Marketing v4.0 Domain Engine', () => {
     expect(getSpaceDiagnostics({ ...medO2, currentEmptyQty: 25 }).isEmptyOverflow).toBe(true);
   });
 
-  it('calculates order totals respecting VAT-exempt Medical Oxygen', () => {
+  it('restricts catalog strictly to gas products with cylinder size, capacity, and pricing', () => {
+    expect(seed.products.length).toBeGreaterThan(0);
+    for (const p of seed.products) {
+      expect(['medical_oxygen', 'industrial_oxygen', 'other_gas']).toContain(p.category);
+      expect(p.cylinderSize.length).toBeGreaterThan(0);
+      expect(p.sellPrice).toBeGreaterThan(0);
+      expect(p.purchasePrice).toBeGreaterThan(0);
+      expect(p.rentalDepositPrice).toBeGreaterThan(0);
+      expect(p.maxFullCapacity).toBeGreaterThan(0);
+    }
+  });
+
+  it('calculates order totals respecting VAT-exempt Medical Oxygen and all 4 gas transaction types', () => {
     const totals = calculateOrderTotals(
       [
         {
           productId: 'p_med_o2',
           productName: 'Medical Oxygen',
-          kind: 'swap_refill',
+          cylinderSize: '50L Tank',
+          kind: 'cylinder_exchange',
           quantity: 2,
           unitPrice: 750,
           unitCost: 420,
@@ -76,21 +93,44 @@ describe('F.I Marketing v4.0 Domain Engine', () => {
         {
           productId: 'p_ind_o2',
           productName: 'Industrial Oxygen',
-          kind: 'swap_refill',
+          cylinderSize: '50L Tank',
+          kind: 'cylinder_refill',
           quantity: 1,
           unitPrice: 640,
           unitCost: 360,
           vatExempt: false,
           lineTotal: 640,
         },
+        {
+          productId: 'p_n2',
+          productName: 'Nitrogen (N2)',
+          cylinderSize: '50L Tank',
+          kind: 'cylinder_purchase',
+          quantity: 1,
+          unitPrice: 6800,
+          unitCost: 520,
+          vatExempt: false,
+          lineTotal: 6800,
+        },
+        {
+          productId: 'p_co2',
+          productName: 'Carbon Dioxide (CO2)',
+          cylinderSize: '25kg Tank',
+          kind: 'cylinder_rental_deposit',
+          quantity: 1,
+          unitPrice: 3200,
+          unitCost: 540,
+          vatExempt: false,
+          lineTotal: 3200,
+        },
       ],
       0,
       0.12,
       true
     );
-    expect(totals.subtotal).toBe(2140);
-    expect(totals.vatAmount).toBe(76.8);
-    expect(totals.grandTotal).toBe(2216.8);
+    expect(totals.subtotal).toBe(12140);
+    expect(totals.vatAmount).toBe(1276.8);
+    expect(totals.grandTotal).toBe(13416.8);
   });
 
   it('detects sequential receipt number gaps and reconciles truck trips', () => {
@@ -124,5 +164,45 @@ describe('F.I Marketing v4.0 Domain Engine', () => {
     );
     expect(forecast.dailyPoints).toHaveLength(14);
     expect(forecast.refillRecommendations.length).toBeGreaterThan(0);
+  });
+
+  it('seeds all 8 GrowNegosyo system roles and evaluates dynamic module permissions', () => {
+    expect(seed.customRoles).toHaveLength(8);
+    const ownerUser = seed.users.find((u) => u.role === 'owner')!;
+    const staffUser = seed.users.find((u) => u.role === 'staff_manager')!;
+    expect(hasUserPermission(ownerUser, seed.customRoles, 'users:manage')).toBe(true);
+    expect(hasUserPermission(ownerUser, seed.customRoles, 'delivery:gps_map')).toBe(true);
+    expect(hasUserPermission(staffUser, seed.customRoles, 'sales:create')).toBe(true);
+    expect(hasUserPermission(staffUser, seed.customRoles, 'users:manage')).toBe(false);
+    expect(hasUserPermission(staffUser, seed.customRoles, 'reports:view')).toBe(false);
+  });
+
+  it('computes fixed/percent discounts with 10% staff limit and classifies AR aging buckets', () => {
+    const okDisc = calculateDiscountAmount(2000, 'percent', 10);
+    expect(okDisc.amount).toBe(200);
+    expect(okDisc.exceedsStaffLimit).toBe(false);
+
+    const highDisc = calculateDiscountAmount(2000, 'fixed', 300);
+    expect(highDisc.effectivePct).toBe(15);
+    expect(highDisc.exceedsStaffLimit).toBe(true);
+
+    const aging = computeArAging(
+      [
+        { ...seed.orders[0], status: 'completed', grandTotal: 1000, amountPaid: 200, dueDate: '2026-12-30' },
+        { ...seed.orders[0], id: 'o2', status: 'completed', grandTotal: 500, amountPaid: 0, dueDate: '2026-12-01' },
+        { ...seed.orders[0], id: 'o3', status: 'completed', grandTotal: 900, amountPaid: 0, dueDate: '2026-09-01' },
+      ],
+      '2026-12-22'
+    );
+    expect(aging.current).toBe(800);
+    expect(aging.days1To30).toBe(500);
+    expect(aging.over90).toBe(900);
+    expect(aging.overdueCount).toBe(2);
+  });
+
+  it('defines all 11 cylinder inventory statuses and seeds serialized cylinders', () => {
+    expect(Object.keys(CYLINDER_STATUS_META)).toHaveLength(11);
+    expect(seed.cylinderUnits.length).toBeGreaterThanOrEqual(8);
+    expect(seed.trucks.length).toBeGreaterThanOrEqual(2);
   });
 });

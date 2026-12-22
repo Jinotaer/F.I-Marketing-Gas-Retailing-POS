@@ -7,44 +7,45 @@ import {
   XAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
+  BarChart3,
+  Box,
+  Calculator,
   Calendar,
-  CreditCard,
   Cylinder,
   Download,
-  Plus,
+  Info,
+  Landmark,
   Printer,
   ReceiptText,
-  Search,
+  ShoppingBag,
+  ShoppingCart,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import type { DailyExpense } from '@/types/pos';
 import { usePosStore } from '@/store/usePosStore';
-import { computeFinancialSummary } from '@/lib/domain';
+import { computeFinancialSummary, getSpaceDiagnostics } from '@/lib/domain';
 import { addDaysISO, formatCurrency, formatShortDate, getTodayISO } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input, Select } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Dialog } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 type PeriodKey = 'today' | 'yesterday' | 'last_week' | 'last_month' | 'ytd' | 'custom' | 'all_time';
 type ChartGranularity = 'daily' | 'weekly';
 
-export function OwnerDashboardPage() {
-  const { orders, payments, expenses, products, settings, addExpense } = usePosStore();
+interface OwnerDashboardPageProps {
+  onOpenPosMode?: () => void;
+  onOpenReports?: () => void;
+}
+
+export function OwnerDashboardPage({ onOpenPosMode, onOpenReports }: OwnerDashboardPageProps) {
+  const { orders, payments, expenses, purchases, products, moneyAccounts, settings } = usePosStore();
   const [period, setPeriod] = React.useState<PeriodKey>('last_month');
   const [customStart, setCustomStart] = React.useState(() => addDaysISO(getTodayISO(), -14));
   const [customEnd, setCustomEnd] = React.useState(() => getTodayISO());
   const [granularity, setGranularity] = React.useState<ChartGranularity>('daily');
-  const [orderSearch, setOrderSearch] = React.useState('');
-
-  // Daily expense modal & form
-  const [showExpenseModal, setShowExpenseModal] = React.useState(false);
-  const [expCategory, setExpCategory] = React.useState<DailyExpense['category']>('truck_fuel');
-  const [expDesc, setExpDesc] = React.useState('');
-  const [expAmount, setExpAmount] = React.useState('');
 
   const today = getTodayISO();
   const yesterday = addDaysISO(today, -1);
@@ -67,10 +68,8 @@ export function OwnerDashboardPage() {
           end: today,
           label: `${formatShortDate(addDaysISO(today, -30))} to ${formatShortDate(today)}`,
         };
-      case 'ytd': {
-        const ytdStart = `${today.slice(0, 4)}-01-01`;
-        return { start: ytdStart, end: today, label: `YTD (${today.slice(0, 4)})` };
-      }
+      case 'ytd':
+        return { start: `${today.slice(0, 4)}-01-01`, end: today, label: `YTD (${today.slice(0, 4)})` };
       case 'custom':
         return {
           start: customStart,
@@ -87,114 +86,81 @@ export function OwnerDashboardPage() {
     [orders, payments, expenses, dateRange]
   );
 
-  // Channel split (Walk-in Counter vs B2B Delivery)
-  const channelSplit = React.useMemo(() => {
-    const filtered = orders.filter(
-      (o) =>
-        o.status === 'completed' &&
-        (!dateRange.start || o.date >= dateRange.start) &&
-        (!dateRange.end || o.date <= dateRange.end)
-    );
-    const counter = filtered
-      .filter((o) => o.channel === 'counter')
-      .reduce((s, o) => s + o.grandTotal, 0);
-    const delivery = filtered
-      .filter((o) => o.channel === 'delivery')
-      .reduce((s, o) => s + o.grandTotal, 0);
-    return { counter, delivery };
-  }, [orders, dateRange]);
+  const receivedPurchasesTotal = React.useMemo(() => {
+    return purchases
+      .filter(
+        (p) =>
+          p.status === 'received' &&
+          (!dateRange.start || p.date >= dateRange.start) &&
+          (!dateRange.end || p.date <= dateRange.end)
+      )
+      .reduce((s, p) => s + p.totalCost, 0);
+  }, [purchases, dateRange]);
 
-  // Revenue chart series built strictly from real orders
+  const grossProfit = Number((activeSummary.grossSales - activeSummary.cogs).toFixed(2));
+  const totalMoneyBalance = moneyAccounts.reduce((s, a) => s + a.balance, 0);
+  const inventoryValue = products
+    .filter((p) => p.status === 'active')
+    .reduce((s, p) => s + p.currentFullQty * p.costPrice, 0);
+  const avgOrderValue =
+    activeSummary.orderCount > 0 ? activeSummary.grossSales / activeSummary.orderCount : 0;
+
   const chartSeries = React.useMemo(() => {
     const completed = orders.filter((o) => o.status === 'completed');
-    const byDate = new Map<string, { revenue: number; counter: number; delivery: number }>();
-
+    const byDate = new Map<string, number>();
     const daysBack = granularity === 'daily' ? 14 : 21;
     for (let i = daysBack - 1; i >= 0; i--) {
-      const d = addDaysISO(today, -i);
-      byDate.set(d, { revenue: 0, counter: 0, delivery: 0 });
+      byDate.set(addDaysISO(today, -i), 0);
     }
-
     for (const o of completed) {
-      const bucket = byDate.get(o.date);
-      if (bucket) {
-        bucket.revenue += o.grandTotal;
-        if (o.channel === 'counter') bucket.counter += o.grandTotal;
-        else bucket.delivery += o.grandTotal;
+      if (byDate.has(o.date)) {
+        byDate.set(o.date, (byDate.get(o.date) ?? 0) + o.grandTotal);
       }
     }
-
     if (granularity === 'daily') {
-      return Array.from(byDate.entries()).map(([date, val]) => ({
+      return Array.from(byDate.entries()).map(([date, revenue]) => ({
         label: date.slice(5),
         fullDate: date,
-        revenue: Math.round(val.revenue),
+        revenue: Math.round(revenue),
       }));
     }
-
-    // Group into 3 weekly buckets
     const entries = Array.from(byDate.entries());
     const weeks: Array<{ label: string; fullDate: string; revenue: number }> = [];
     for (let w = 0; w < 3; w++) {
       const slice = entries.slice(w * 7, (w + 1) * 7);
       if (slice.length === 0) continue;
-      const rev = slice.reduce((sum, [, v]) => sum + v.revenue, 0);
       weeks.push({
         label: `Wk ${w + 1}`,
         fullDate: `${slice[0][0]} to ${slice[slice.length - 1][0]}`,
-        revenue: Math.round(rev),
+        revenue: Math.round(slice.reduce((sum, [, v]) => sum + v, 0)),
       });
     }
     return weeks;
   }, [orders, granularity, today]);
 
-  // Order status breakdown for Track Order Status section
-  const statusCounts = React.useMemo(() => {
-    const paid = orders.filter((o) => o.status === 'completed' && o.paymentStatus === 'paid').length;
-    const pending = orders.filter(
-      (o) => o.status === 'completed' && o.paymentStatus === 'pending_verification'
-    ).length;
-    const credit = orders.filter(
-      (o) => o.status === 'completed' && o.paymentStatus === 'unpaid_credit'
-    ).length;
-    const returned = orders.filter((o) => o.status !== 'completed').length;
-    const total = Math.max(1, paid + pending + credit + returned);
-    return { paid, pending, credit, returned, total };
-  }, [orders]);
-
-  const filteredOrders = React.useMemo(() => {
-    const q = orderSearch.trim().toLowerCase();
-    return orders
-      .filter((o) => {
-        if (!q) return true;
-        return (
-          String(o.receiptNumber).includes(q) ||
-          o.customerName.toLowerCase().includes(q) ||
-          o.paymentMethod.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 7);
-  }, [orders, orderSearch]);
-
-  const bestSellingList = React.useMemo(() => {
+  const bestSelling = React.useMemo(() => {
     return products
+      .filter((p) => p.status === 'active')
       .map((p) => ({
         product: p,
         soldQty: activeSummary.productsSold[p.id]?.quantity ?? 0,
         revenue: activeSummary.productsSold[p.id]?.revenue ?? 0,
       }))
-      .sort((a, b) => b.soldQty - a.soldQty)
-      .slice(0, 7);
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 6);
   }, [products, activeSummary]);
 
-  const profitMarginPct =
-    activeSummary.grossSales > 0
-      ? ((activeSummary.netIncome / activeSummary.grossSales) * 100).toFixed(1)
-      : '0.0';
+  const lowStockProducts = React.useMemo(() => {
+    return products.filter((p) => {
+      if (p.status !== 'active') return false;
+      const d = getSpaceDiagnostics(p);
+      return d.isLowFullStock || d.hasMissingTankAlert || d.isEmptyOverflow;
+    });
+  }, [products]);
 
   const handleExportCsv = () => {
     const rows = [
-      ['Receipt #', 'Date', 'Customer', 'Channel', 'Items Sold', 'Subtotal', 'VAT', 'Grand Total', 'Payment Method', 'Payment Status', 'Order Status'],
+      ['Receipt #', 'Date', 'Customer', 'Channel', 'Items', 'Subtotal', 'VAT', 'Grand Total', 'Payment', 'Status'],
       ...orders.map((o) => [
         o.receiptNumber,
         o.date,
@@ -205,7 +171,6 @@ export function OwnerDashboardPage() {
         o.vatAmount.toFixed(2),
         o.grandTotal.toFixed(2),
         o.paymentMethod,
-        o.paymentStatus,
         o.status,
       ]),
     ];
@@ -214,163 +179,243 @@ export function OwnerDashboardPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `fi-marketing-sales-report-${today}.csv`;
+    link.download = `fi-marketing-dashboard-${today}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
-  const handleAddExpense = (e: React.FormEvent) => {
-    e.preventDefault();
-    const amt = Number(expAmount) || 0;
-    if (amt <= 0 || !expDesc.trim()) return;
-    addExpense({
-      date: today,
-      category: expCategory,
-      description: expDesc.trim(),
-      amount: amt,
-    });
-    setExpDesc('');
-    setExpAmount('');
-    setShowExpenseModal(false);
-  };
+  // 10 Financial KPI Cards (5x2 grid inspired by GrowNegosyo Dashboard)
+  const kpiCards = [
+    {
+      label: 'Total Sales',
+      value: formatCurrency(activeSummary.grossSales, settings.currencySymbol),
+      sub: 'Completed net gas sales',
+      tip: 'Sum of all completed counter, phone, and delivery gas sales in period.',
+      icon: TrendingUp,
+      tint: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+    },
+    {
+      label: 'Total Purchases',
+      value: formatCurrency(receivedPurchasesTotal, settings.currencySymbol),
+      sub: 'Received plant restocks',
+      tip: 'Total supplier gas refill and cylinder purchases marked Received.',
+      icon: ShoppingBag,
+      tint: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300',
+    },
+    {
+      label: 'Operating Expenses',
+      value: formatCurrency(activeSummary.operatingExpenses, settings.currencySymbol),
+      sub: 'Fuel, repairs, wages',
+      tip: 'Total operating expenses recorded during the selected period.',
+      icon: ReceiptText,
+      tint: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
+    },
+    {
+      label: 'Cost of Goods Sold',
+      value: formatCurrency(activeSummary.cogs, settings.currencySymbol),
+      sub: 'Gas & refill unit COGS',
+      tip: 'Sum of unit cost × quantity sold across completed gas orders.',
+      icon: Calculator,
+      tint: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    },
+    {
+      label: 'Gross Profit',
+      value: formatCurrency(grossProfit, settings.currencySymbol),
+      sub: 'Sales minus COGS',
+      tip: 'Total Sales − Cost of Goods Sold.',
+      icon: BarChart3,
+      tint: 'bg-primary/10 text-primary',
+    },
+    {
+      label: 'Estimated Net Profit',
+      value: formatCurrency(activeSummary.netIncome, settings.currencySymbol),
+      sub: 'Gross Profit − OpEx',
+      tip: 'Gross Profit − Operating Expenses − Refunds.',
+      icon: Wallet,
+      tint: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+    },
+    {
+      label: 'Money Balance',
+      value: formatCurrency(totalMoneyBalance, settings.currencySymbol),
+      sub: 'Cash, Bank & E-Wallets',
+      tip: 'Combined liquid balance across all active Money Accounts.',
+      icon: Landmark,
+      tint: 'bg-[#0684C6]/10 text-[#0684C6]',
+    },
+    {
+      label: 'Inventory Value',
+      value: formatCurrency(inventoryValue, settings.currencySymbol),
+      sub: 'Full tanks × unit cost',
+      tip: 'Current Full Stock quantity multiplied by unit cost across all active gases.',
+      icon: Box,
+      tint: 'bg-[#06B2BC]/10 text-[#066D74] dark:text-[#4ADCE5]',
+    },
+    {
+      label: 'Sales Transactions',
+      value: String(activeSummary.orderCount),
+      sub: `${activeSummary.totalItemsSold} cylinders sold`,
+      tip: 'Count of completed sequential receipts in period.',
+      icon: ShoppingCart,
+      tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300',
+    },
+    {
+      label: 'Average Order Value',
+      value: formatCurrency(avgOrderValue, settings.currencySymbol),
+      sub: 'Net Sales ÷ Transactions',
+      tip: 'Average revenue per completed gas receipt.',
+      icon: Cylinder,
+      tint: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Page Header Row (Shadcn Sales Dashboard style) */}
+      {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[22px] font-semibold tracking-tight">Sales Dashboard</h1>
+          <h1 className="text-[22px] font-semibold tracking-tight">Dashboard</h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Track gross sales, real net income, cylinder space levels, and receipt settlement status.
+            F.I Marketing Gas Retailing · Asia/Manila · PHP ({settings.currencySymbol})
           </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
-          {/* Segmented Period Picker */}
-          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
-            {(
-              [
-                ['today', 'Today'],
-                ['yesterday', 'Yesterday'],
-                ['last_week', '7d'],
-                ['last_month', '30d'],
-                ['ytd', 'YTD'],
-                ['custom', 'Custom'],
-                ['all_time', 'All-Time'],
-              ] as Array<[PeriodKey, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setPeriod(key)}
-                className={`rounded-md px-2.5 py-1.5 font-medium transition-colors ${
-                  period === key
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {period === 'custom' ? (
-            <div className="inline-flex items-center gap-1.5">
-              <Input
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="h-8 w-36 text-xs"
-                aria-label="Start date"
-              />
-              <span className="text-xs text-muted-foreground">to</span>
-              <Input
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="h-8 w-36 text-xs"
-                aria-label="End date"
-              />
-            </div>
-          ) : (
-            <div className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 h-9 text-xs text-muted-foreground">
-              <Calendar className="h-3.5 w-3.5" />
-              <span>{dateRange.label}</span>
-            </div>
+          {onOpenReports && (
+            <Button variant="outline" size="sm" onClick={onOpenReports}>
+              <BarChart3 className="h-3.5 w-3.5" />
+              Explore Reports
+            </Button>
           )}
-
+          {onOpenPosMode && (
+            <Button variant="outline" size="sm" className="border-primary text-primary hover:bg-primary/5" onClick={onOpenPosMode}>
+              <ShoppingCart className="h-3.5 w-3.5" />
+              POS Mode
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={() => window.print()}>
             <Printer className="h-3.5 w-3.5" />
             PDF
           </Button>
           <Button size="sm" onClick={handleExportCsv}>
             <Download className="h-3.5 w-3.5" />
-            Export
+            Export CSV
           </Button>
         </div>
       </div>
 
-      {/* Row 1: Asymmetric 7/5 Split — Revenue Chart + 2x2 KPI Grid */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Revenue Chart Card */}
-        <Card className="xl:col-span-7 flex flex-col justify-between">
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <CardTitle>Revenue Chart</CardTitle>
-                <CardDescription>
-                  {granularity === 'daily' ? 'Last 14 days billed sales' : 'Last 3 weeks billed sales'}
-                </CardDescription>
-              </div>
-              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+      {/* Period Filter Bar */}
+      <Card>
+        <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+              {(
+                [
+                  ['today', 'Today'],
+                  ['yesterday', 'Yesterday'],
+                  ['last_week', '7d'],
+                  ['last_month', '30d'],
+                  ['ytd', 'YTD'],
+                  ['custom', 'Custom'],
+                  ['all_time', 'All-Time'],
+                ] as Array<[PeriodKey, string]>
+              ).map(([key, label]) => (
                 <button
+                  key={key}
                   type="button"
-                  onClick={() => setGranularity('daily')}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                    granularity === 'daily'
-                      ? 'bg-card text-foreground border border-border'
+                  onClick={() => setPeriod(key)}
+                  className={`rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+                    period === key
+                      ? 'bg-primary text-primary-foreground'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Daily
+                  {label}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setGranularity('weekly')}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                    granularity === 'weekly'
-                      ? 'bg-card text-foreground border border-border'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  Weekly
-                </button>
-              </div>
+              ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-8 pt-3">
-              <div>
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="h-2 w-2 rounded-full bg-primary" />
-                  Walk-In Counter
+            {period === 'custom' ? (
+              <div className="inline-flex items-center gap-1.5">
+                <Input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="h-8 w-36 text-xs"
+                />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="h-8 w-36 text-xs"
+                />
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground px-2">
+                <Calendar className="h-3.5 w-3.5" />
+                <span>{dateRange.label}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setGranularity('daily')}
+              className={`rounded-md px-2.5 py-1 font-medium ${
+                granularity === 'daily' ? 'bg-card text-foreground border border-border' : 'text-muted-foreground'
+              }`}
+            >
+              Daily
+            </button>
+            <button
+              type="button"
+              onClick={() => setGranularity('weekly')}
+              className={`rounded-md px-2.5 py-1 font-medium ${
+                granularity === 'weekly' ? 'bg-card text-foreground border border-border' : 'text-muted-foreground'
+              }`}
+            >
+              Weekly
+            </button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 10 Financial KPI Cards (5x2 Grid) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {kpiCards.map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <Card key={kpi.label} className="p-4 flex flex-col justify-between gap-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${kpi.tint}`}>
+                  <Icon className="h-4 w-4" />
                 </div>
-                <div className="text-xl font-bold mt-0.5">
-                  {formatCurrency(channelSplit.counter, settings.currencySymbol)}
-                </div>
+                <span title={kpi.tip} className="text-muted-foreground/70 hover:text-foreground cursor-help">
+                  <Info className="h-3.5 w-3.5" />
+                </span>
               </div>
               <div>
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="h-2 w-2 rounded-full bg-[#0684C6]" />
-                  B2B Delivery
-                </div>
-                <div className="text-xl font-bold text-[#0684C6] dark:text-[#38BDF8] mt-0.5">
-                  {formatCurrency(channelSplit.delivery, settings.currencySymbol)}
-                </div>
+                <div className="text-xs font-medium text-muted-foreground">{kpi.label}</div>
+                <div className="text-lg font-bold tracking-tight mt-0.5">{kpi.value}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5 truncate">{kpi.sub}</div>
               </div>
-            </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Revenue Chart + Top Selling Gas Products */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        <Card className="xl:col-span-7">
+          <CardHeader className="pb-2">
+            <CardTitle>Sales &amp; Revenue Trend</CardTitle>
+            <CardDescription>
+              {granularity === 'daily' ? 'Last 14 days completed gas sales' : 'Last 3 weeks completed gas sales'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="pt-2">
-            <div className="h-52 w-full text-primary">
+            <div className="h-60 w-full text-primary">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartSeries} barCategoryGap="24%">
                   <XAxis
@@ -387,264 +432,92 @@ export function OwnerDashboardPage() {
                       borderRadius: '8px',
                       fontSize: '12px',
                     }}
-                    formatter={(value: number) => [
-                      formatCurrency(value, settings.currencySymbol),
-                      'Billed Sales',
-                    ]}
-                    labelFormatter={(_label, payload) =>
-                      payload?.[0]?.payload?.fullDate ?? ''
-                    }
+                    formatter={(value: number) => [formatCurrency(value, settings.currencySymbol), 'Sales']}
+                    labelFormatter={(_l, payload) => payload?.[0]?.payload?.fullDate ?? ''}
                   />
-                  <Bar
-                    dataKey="revenue"
-                    fill="currentColor"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={22}
-                  />
+                  <Bar dataKey="revenue" fill="currentColor" radius={[6, 6, 0, 0]} maxBarSize={24} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </CardContent>
         </Card>
 
-        {/* 2x2 KPI Grid */}
-        <div className="xl:col-span-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Card className="flex flex-col justify-between">
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Gross Sales</span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground">
-                  <Wallet className="h-4 w-4" />
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <div className="text-2xl font-bold tracking-tight">
-                {formatCurrency(activeSummary.grossSales, settings.currencySymbol)}
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  {activeSummary.totalItemsSold} units sold
-                </span>
-                <span>{activeSummary.orderCount} orders</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="flex flex-col justify-between">
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Net Income</span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground">
-                  <TrendingUp className="h-4 w-4" />
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <div className="text-2xl font-bold tracking-tight">
-                {formatCurrency(activeSummary.netIncome, settings.currencySymbol)}
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span
-                  className={
-                    activeSummary.netIncome >= 0
-                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
-                      : 'text-destructive font-medium'
-                  }
-                >
-                  {profitMarginPct}% net margin
-                </span>
-                <span>After COGS</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="flex flex-col justify-between">
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Operating Expenses</span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground">
-                  <ReceiptText className="h-4 w-4" />
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <div className="text-2xl font-bold tracking-tight">
-                {formatCurrency(activeSummary.operatingExpenses, settings.currencySymbol)}
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Fuel, repairs, wages</span>
-                <span>COGS {formatCurrency(activeSummary.cogs, settings.currencySymbol)}</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="flex flex-col justify-between">
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Unpaid B2B Credit</span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground">
-                  <CreditCard className="h-4 w-4" />
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <div className="text-2xl font-bold tracking-tight">
-                {formatCurrency(activeSummary.unpaidCredit, settings.currencySymbol)}
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span className="text-amber-600 dark:text-amber-400 font-medium">
-                  Pending {formatCurrency(activeSummary.pendingVerification, settings.currencySymbol)}
-                </span>
-                <span>Collected {formatCurrency(activeSummary.cashCollected, settings.currencySymbol)}</span>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-
-      {/* Row 2: Best Selling Products & Cylinder Spaces (5 cols) + Track Order Status (7 cols) */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Best Selling Products & Live Space Snapshot */}
         <Card className="xl:col-span-5">
           <CardHeader className="pb-3">
-            <CardTitle>Best Selling Products</CardTitle>
-            <CardDescription>Top-selling gas cylinders and live Full / Empty space counts</CardDescription>
+            <CardTitle>Top Selling Gas Products</CardTitle>
+            <CardDescription>Ranked by revenue with live Full / Empty tank counts</CardDescription>
           </CardHeader>
           <CardContent className="divide-y divide-border/70">
-            {bestSellingList.map(({ product, soldQty }) => (
-              <div key={product.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
-                    <Cylinder className="h-4 w-4" />
+            {bestSelling.map(({ product, soldQty, revenue }) => (
+              <div key={product.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate">
+                    {product.name} ({product.cylinderSize})
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">{product.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {product.trackCylinderSpace && product.maxFullCapacity > 0
-                        ? `Full ${product.currentFullQty}/${product.maxFullCapacity} · Empty ${product.currentEmptyQty}/${product.maxEmptyCapacity}`
-                        : product.unitLabel}
-                    </div>
+                  <div className="text-xs text-muted-foreground">
+                    Full {product.currentFullQty}/{product.maxFullCapacity} · Empty{' '}
+                    {product.currentEmptyQty}/{product.maxEmptyCapacity}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-sm font-semibold">{soldQty} sold</div>
+                  <div className="text-sm font-semibold">{formatCurrency(revenue, settings.currencySymbol)}</div>
+                  <div className="text-[11px] text-muted-foreground">{soldQty} tanks</div>
                 </div>
               </div>
             ))}
           </CardContent>
         </Card>
+      </div>
 
-        {/* Track Order Status & Receipts Table */}
+      {/* Operational Tables: Low Stock Alerts + Balance Per Account */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         <Card className="xl:col-span-7">
           <CardHeader className="pb-3">
-            <CardTitle>Track Order Status</CardTitle>
-            <CardDescription>Settlement progress across all sequential POS receipts</CardDescription>
+            <CardTitle className="text-base flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Low Stock &amp; Cylinder Space Alerts ({lowStockProducts.length})
+            </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-5">
-            {/* 4 Horizontal Progress Bars (Shadcn UI Kit style) */}
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              {[
-                { label: 'Paid', count: statusCounts.paid },
-                { label: 'Pending Proof', count: statusCounts.pending },
-                { label: 'Unpaid Credit', count: statusCounts.credit },
-                { label: 'Refund / Void', count: statusCounts.returned },
-              ].map((s) => {
-                const pct = Math.round((s.count / statusCounts.total) * 100);
-                return (
-                  <div key={s.label} className="space-y-1.5">
-                    <div className="text-2xl font-bold leading-none">{s.count}</div>
-                    <div className="text-xs text-muted-foreground flex items-center justify-between">
-                      <span>{s.label}</span>
-                      <span>{pct}%</span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-primary transition-all"
-                        style={{ width: `${Math.max(pct, s.count > 0 ? 6 : 0)}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Filter Input */}
-            <div className="relative max-w-xs">
-              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-              <Input
-                value={orderSearch}
-                onChange={(e) => setOrderSearch(e.target.value)}
-                placeholder="Filter receipts or customer..."
-                className="pl-8 h-8 text-xs"
-              />
-            </div>
-
-            {/* Orders Table */}
+          <CardContent>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>ID</TableHead>
-                  <TableHead>Customer Name</TableHead>
-                  <TableHead>Qty Items</TableHead>
-                  <TableHead>Amount</TableHead>
-                  <TableHead>Payment</TableHead>
-                  <TableHead>Status</TableHead>
+                  <TableHead>Gas Product</TableHead>
+                  <TableHead>Size</TableHead>
+                  <TableHead>Full / Max</TableHead>
+                  <TableHead>Empty / Max</TableHead>
+                  <TableHead className="text-right">Alert</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredOrders.map((o) => {
-                  const statusVariant =
-                    o.status !== 'completed'
-                      ? 'destructive'
-                      : o.paymentStatus === 'paid'
-                      ? 'success'
-                      : o.paymentStatus === 'pending_verification'
-                      ? 'warning'
-                      : 'info';
-                  const dotColor =
-                    statusVariant === 'success'
-                      ? 'bg-emerald-500'
-                      : statusVariant === 'warning'
-                      ? 'bg-amber-500'
-                      : statusVariant === 'destructive'
-                      ? 'bg-red-500'
-                      : 'bg-sky-500';
-                  const statusLabel =
-                    o.status !== 'completed'
-                      ? o.status
-                      : o.paymentStatus === 'paid'
-                      ? 'Completed'
-                      : o.paymentStatus === 'pending_verification'
-                      ? 'Pending Proof'
-                      : 'B2B Credit';
-
+                {lowStockProducts.map((p) => {
+                  const d = getSpaceDiagnostics(p);
                   return (
-                    <TableRow key={o.id}>
-                      <TableCell className="font-mono text-xs font-medium">#{o.receiptNumber}</TableCell>
-                      <TableCell className="font-medium text-sm">{o.customerName}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {o.totalItemsSold} {o.totalItemsSold === 1 ? 'Item' : 'Items'}
-                      </TableCell>
-                      <TableCell className="font-semibold text-sm">
-                        {formatCurrency(o.grandTotal, settings.currencySymbol)}
-                      </TableCell>
-                      <TableCell className="text-xs capitalize text-muted-foreground">
-                        {o.paymentMethod.replace('_', ' ')}
+                    <TableRow key={p.id}>
+                      <TableCell className="font-medium">{p.name}</TableCell>
+                      <TableCell className="text-xs">{p.cylinderSize}</TableCell>
+                      <TableCell className="font-semibold">
+                        {p.currentFullQty} / {p.maxFullCapacity}
                       </TableCell>
                       <TableCell>
-                        <Badge variant={statusVariant}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
-                          {statusLabel}
+                        {p.currentEmptyQty} / {p.maxEmptyCapacity}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Badge variant={d.hasMissingTankAlert || d.isEmptyOverflow ? 'destructive' : 'warning'}>
+                          {d.hasMissingTankAlert
+                            ? `Missing ${d.missingTanks}`
+                            : d.isEmptyOverflow
+                            ? 'Empty Overflow'
+                            : 'Low Stock'}
                         </Badge>
                       </TableCell>
                     </TableRow>
                   );
                 })}
-                {filteredOrders.length === 0 && (
+                {lowStockProducts.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center text-xs text-muted-foreground py-6">
-                      No receipts match &ldquo;{orderSearch}&rdquo;. Clear the filter to view recent orders.
+                    <TableCell colSpan={5} className="text-center text-xs text-muted-foreground py-6">
+                      All gas cylinder spaces are balanced with healthy stock levels.
                     </TableCell>
                   </TableRow>
                 )}
@@ -652,108 +525,37 @@ export function OwnerDashboardPage() {
             </Table>
           </CardContent>
         </Card>
-      </div>
 
-      {/* Row 3: Operating Expenses Ledger */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>Operating Expenses</CardTitle>
-              <CardDescription>
-                Daily fuel, truck repairs, on-call wages, and refill costs deducted from Net Income.
-              </CardDescription>
-            </div>
-            <Button size="sm" className="no-print" onClick={() => setShowExpenseModal(true)}>
-              <Plus className="h-4 w-4" />
-              Add Expense
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead>Recorded By</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {expenses.slice(0, 6).map((ex) => (
-                <TableRow key={ex.id}>
-                  <TableCell className="text-xs text-muted-foreground">{ex.date}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className="capitalize">
-                      {ex.category.replace('_', ' ')}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-sm">{ex.description}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{ex.recordedBy}</TableCell>
-                  <TableCell className="text-right font-semibold">
-                    {formatCurrency(ex.amount, settings.currencySymbol)}
-                  </TableCell>
+        <Card className="xl:col-span-5">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Balance per Money Account</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Account</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead className="text-right">Current Balance</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      {/* Add Operating Expense Modal */}
-      <Dialog
-        open={showExpenseModal}
-        onOpenChange={setShowExpenseModal}
-        title="Add Operating Expense"
-        description="Deducted automatically from Net Income for today's records."
-      >
-        <form onSubmit={handleAddExpense} className="space-y-3">
-          <div>
-            <label className="text-xs font-medium block mb-1">Category</label>
-            <Select
-              value={expCategory}
-              onChange={(e) => setExpCategory(e.target.value as DailyExpense['category'])}
-              aria-label="Expense category"
-            >
-              <option value="truck_fuel">Truck Fuel</option>
-              <option value="truck_repairs">Truck Repairs</option>
-              <option value="wages">Staff Wages</option>
-              <option value="refill_cost">Refill / Plant Cost</option>
-              <option value="other">Other Expense</option>
-            </Select>
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">Description</label>
-            <Input
-              placeholder="e.g., Diesel refill for Delivery Truck"
-              value={expDesc}
-              onChange={(e) => setExpDesc(e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">
-              Amount ({settings.currencySymbol})
-            </label>
-            <Input
-              type="number"
-              min={1}
-              placeholder="0.00"
-              value={expAmount}
-              onChange={(e) => setExpAmount(e.target.value)}
-              required
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setShowExpenseModal(false)}>
-              Cancel
-            </Button>
-            <Button type="submit">Save Expense</Button>
-          </div>
-        </form>
-      </Dialog>
+              </TableHeader>
+              <TableBody>
+                {moneyAccounts.map((acc) => (
+                  <TableRow key={acc.id}>
+                    <TableCell className="font-medium text-sm">{acc.name}</TableCell>
+                    <TableCell className="text-xs capitalize text-muted-foreground">
+                      {acc.type.replace('_', ' ')}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold">
+                      {formatCurrency(acc.balance, settings.currencySymbol)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

@@ -1,13 +1,17 @@
 import type {
   Customer,
+  CustomRole,
+  CylinderUnitStatus,
   DailyExpense,
   DeliveryTrip,
   GpsLocation,
+  ModulePermissionKey,
   Order,
   OrderItem,
   PaymentRecord,
   Product,
   Role,
+  User,
 } from '@/types/pos';
 import { addDaysISO, getTodayISO } from './utils';
 
@@ -79,8 +83,268 @@ export function canRolePerform(role: Role, action: PermissionAction): boolean {
   return ROLE_PERMISSIONS[role]?.includes(action) ?? false;
 }
 
+export const CYLINDER_STATUS_META: Record<
+  CylinderUnitStatus,
+  { label: string; dot: string }
+> = {
+  full: { label: 'Full', dot: 'bg-emerald-500' },
+  empty: { label: 'Empty', dot: 'bg-slate-400' },
+  reserved: { label: 'Reserved', dot: 'bg-indigo-500' },
+  sold: { label: 'Sold', dot: 'bg-sky-500' },
+  borrowed: { label: 'Borrowed / Rented', dot: 'bg-violet-500' },
+  returned: { label: 'Returned', dot: 'bg-teal-500' },
+  refilling: { label: 'Undergoing Refilling', dot: 'bg-[#0684C6]' },
+  in_transit: { label: 'In Transit', dot: 'bg-cyan-500' },
+  damaged: { label: 'Damaged', dot: 'bg-rose-500' },
+  missing: { label: 'Missing', dot: 'bg-red-600' },
+  maintenance: { label: 'Maintenance / Inspection', dot: 'bg-amber-500' },
+};
+
+export const STAFF_MAX_DISCOUNT_PCT = 10;
+
+export function calculateDiscountAmount(
+  subtotal: number,
+  mode: 'fixed' | 'percent',
+  value: number
+): { amount: number; effectivePct: number; exceedsStaffLimit: boolean } {
+  const safeSub = Math.max(0, subtotal);
+  const safeVal = Math.max(0, value);
+  const raw = mode === 'percent' ? (safeSub * Math.min(100, safeVal)) / 100 : safeVal;
+  const amount = Number(Math.min(safeSub, raw).toFixed(2));
+  const effectivePct = safeSub > 0 ? Number(((amount / safeSub) * 100).toFixed(2)) : 0;
+  return {
+    amount,
+    effectivePct,
+    exceedsStaffLimit: effectivePct > STAFF_MAX_DISCOUNT_PCT,
+  };
+}
+
+export interface ArAgingBuckets {
+  current: number;
+  days1To30: number;
+  days31To60: number;
+  days61To90: number;
+  over90: number;
+  totalReceivable: number;
+  overdueCount: number;
+}
+
+export function computeArAging(orders: Order[], todayIso = getTodayISO()): ArAgingBuckets {
+  const buckets: ArAgingBuckets = {
+    current: 0,
+    days1To30: 0,
+    days31To60: 0,
+    days61To90: 0,
+    over90: 0,
+    totalReceivable: 0,
+    overdueCount: 0,
+  };
+  const todayMs = new Date(`${todayIso}T00:00:00`).getTime();
+
+  for (const o of orders) {
+    if (o.status !== 'completed') continue;
+    const remaining = Number(Math.max(0, o.grandTotal - (o.amountPaid ?? 0)).toFixed(2));
+    if (remaining <= 0) continue;
+    buckets.totalReceivable = Number((buckets.totalReceivable + remaining).toFixed(2));
+
+    const dueIso = o.dueDate ?? addDaysISO(o.date, 30);
+    const dueMs = new Date(`${dueIso}T00:00:00`).getTime();
+    const daysPastDue = Math.floor((todayMs - dueMs) / 86400000);
+
+    if (daysPastDue <= 0) {
+      buckets.current = Number((buckets.current + remaining).toFixed(2));
+    } else {
+      buckets.overdueCount += 1;
+      if (daysPastDue <= 30) buckets.days1To30 = Number((buckets.days1To30 + remaining).toFixed(2));
+      else if (daysPastDue <= 60) buckets.days31To60 = Number((buckets.days31To60 + remaining).toFixed(2));
+      else if (daysPastDue <= 90) buckets.days61To90 = Number((buckets.days61To90 + remaining).toFixed(2));
+      else buckets.over90 = Number((buckets.over90 + remaining).toFixed(2));
+    }
+  }
+  return buckets;
+}
+
 export function getRoleLabel(role: Role): string {
   return role === 'owner' ? 'Owner (Web Admin)' : 'Staff Manager (POS)';
+}
+
+export interface PermissionGroupDef {
+  id: string;
+  label: string;
+  permissions: { key: ModulePermissionKey; label: string }[];
+}
+
+export const MODULE_PERMISSION_GROUPS: PermissionGroupDef[] = [
+  {
+    id: 'dashboard',
+    label: 'Dashboard',
+    permissions: [{ key: 'dashboard:view', label: 'View Dashboard & KPIs' }],
+  },
+  {
+    id: 'pos',
+    label: 'POS Mode',
+    permissions: [
+      { key: 'pos:open', label: 'Access POS Mode' },
+      { key: 'pos:draft', label: 'Save & Resume Drafts' },
+      { key: 'pos:discount', label: 'Apply Discounts' },
+      { key: 'pos:offline_sync', label: 'Sync Offline Queue' },
+    ],
+  },
+  {
+    id: 'sales',
+    label: 'Sales & Receipts',
+    permissions: [
+      { key: 'sales:view', label: 'View Sales' },
+      { key: 'sales:create', label: 'Create Gas Sale' },
+      { key: 'sales:edit', label: 'Edit Sale' },
+      { key: 'sales:void', label: 'Cancel / void' },
+      { key: 'sales:return', label: 'Return / refund' },
+    ],
+  },
+  {
+    id: 'delivery',
+    label: 'Truck GPS & Deliveries',
+    permissions: [
+      { key: 'delivery:view', label: 'View Deliveries' },
+      { key: 'delivery:gps_map', label: 'Live Truck GPS Map' },
+      { key: 'delivery:dispatch', label: 'Dispatch Truck' },
+      { key: 'delivery:record_counts', label: 'Record Counts' },
+      { key: 'delivery:reconcile', label: 'Reconcile Trips' },
+    ],
+  },
+  {
+    id: 'purchases',
+    label: 'Purchases',
+    permissions: [
+      { key: 'purchases:view', label: 'View' },
+      { key: 'purchases:create', label: 'Create' },
+      { key: 'purchases:edit', label: 'Edit' },
+      { key: 'purchases:void', label: 'Mark Paid / Void' },
+    ],
+  },
+  {
+    id: 'expenses',
+    label: 'Expenses',
+    permissions: [
+      { key: 'expenses:view', label: 'View' },
+      { key: 'expenses:create', label: 'Create' },
+      { key: 'expenses:edit', label: 'Edit' },
+      { key: 'expenses:void', label: 'Mark Paid / Void' },
+    ],
+  },
+  {
+    id: 'inventory',
+    label: 'Products & Inventory',
+    permissions: [
+      { key: 'inventory:view', label: 'View Gas Catalog' },
+      { key: 'inventory:create', label: 'Add Gas Product' },
+      { key: 'inventory:edit', label: 'Edit Gas Product' },
+      { key: 'inventory:archive', label: 'Archive / restore' },
+      { key: 'inventory:adjust', label: 'Adjust & Approve Stock' },
+    ],
+  },
+  {
+    id: 'units',
+    label: 'Custom Units',
+    permissions: [
+      { key: 'units:view', label: 'View units' },
+      { key: 'units:manage', label: 'Manage units' },
+    ],
+  },
+  {
+    id: 'accounts',
+    label: 'Money Accounts',
+    permissions: [
+      { key: 'accounts:view', label: 'View Accounts' },
+      { key: 'accounts:record', label: 'Record Money In / Out' },
+      { key: 'accounts:correct', label: 'Set / Correct Balance' },
+      { key: 'accounts:transfer', label: 'Transfer Funds' },
+    ],
+  },
+  {
+    id: 'reports',
+    label: 'Reports & Forecast',
+    permissions: [
+      { key: 'reports:view', label: 'View Financial Reports' },
+      { key: 'reports:export', label: 'Export Reports' },
+      { key: 'reports:forecast', label: 'Sales Forecast' },
+    ],
+  },
+  {
+    id: 'targets_budgets',
+    label: 'Targets & Budgets',
+    permissions: [
+      { key: 'targets:view', label: 'View targets' },
+      { key: 'targets:manage', label: 'Manage targets' },
+      { key: 'budgets:view', label: 'View budgets' },
+      { key: 'budgets:manage', label: 'Manage budgets' },
+    ],
+  },
+  {
+    id: 'contacts',
+    label: 'Contacts & B2B Billing',
+    permissions: [
+      { key: 'contacts:view', label: 'View Contacts' },
+      { key: 'contacts:manage', label: 'Manage B2B & Suppliers' },
+      { key: 'contacts:verify_payments', label: 'Verify Payment Proofs' },
+    ],
+  },
+  {
+    id: 'categories',
+    label: 'Business Categories',
+    permissions: [
+      { key: 'categories:view', label: 'View categories' },
+      { key: 'categories:manage', label: 'Manage categories' },
+    ],
+  },
+  {
+    id: 'calls_notifications',
+    label: 'Calls & Notifications',
+    permissions: [
+      { key: 'calls:manage', label: 'View & Log Calls' },
+      { key: 'notifications:view', label: 'View Notices' },
+      { key: 'notifications:send', label: 'Send Staff Notices' },
+    ],
+  },
+  {
+    id: 'admin',
+    label: 'Shifts, Users, Audit & Settings',
+    permissions: [
+      { key: 'shift:manage', label: 'Open / Close Cash Shift' },
+      { key: 'users:manage', label: 'Users & Roles' },
+      { key: 'audit:view', label: 'View Audit Trail' },
+      { key: 'day:lock', label: 'Lock Daily Records' },
+      { key: 'settings:manage', label: 'Manage Settings' },
+    ],
+  },
+];
+
+export const ALL_MODULE_PERMISSIONS: ModulePermissionKey[] = MODULE_PERMISSION_GROUPS.flatMap(
+  (g) => g.permissions.map((p) => p.key)
+);
+
+export function getUserRoleDefinition(
+  user: User | null | undefined,
+  customRoles: CustomRole[]
+): CustomRole | undefined {
+  if (!user) return undefined;
+  if (user.roleId) {
+    const found = customRoles.find((r) => r.id === user.roleId);
+    if (found) return found;
+  }
+  const fallbackId = user.role === 'owner' ? 'role_owner' : 'role_staff';
+  return customRoles.find((r) => r.id === fallbackId);
+}
+
+export function hasUserPermission(
+  user: User | null | undefined,
+  customRoles: CustomRole[],
+  perm: ModulePermissionKey
+): boolean {
+  if (!user) return false;
+  const roleDef = getUserRoleDefinition(user, customRoles);
+  if (roleDef) return roleDef.permissions.includes(perm);
+  return user.role === 'owner';
 }
 
 export type GpsFreshness = 'online' | 'stale' | 'offline';

@@ -25,6 +25,7 @@ export function DeliveryPage() {
     dispatchDeliveryTrip,
     recordDeliveryStop,
     reconcileTrip,
+    updateDeliveryStatus,
     simulateTruckGpsMove,
     setTruckGpsStaleDemo,
   } = usePosStore();
@@ -35,9 +36,10 @@ export function DeliveryPage() {
   const b2bCustomers = customers.filter((c) => c.type !== 'walk_in');
 
   const [selectedTripId, setSelectedTripId] = React.useState(deliveries[0]?.id ?? '');
+  const [selectedTruckId, setSelectedTruckId] = React.useState(trucks[0]?.id ?? 'trk_1');
   const activeTrip = deliveries.find((t) => t.id === selectedTripId) ?? deliveries[0];
-  const primaryTruck = trucks[0];
-  const truckGpsHistory = gpsLocations.filter((g) => g.truckId === (activeTrip?.truckId ?? primaryTruck?.id));
+  const primaryTruck = trucks.find((t) => t.id === selectedTruckId) ?? trucks[0];
+  const truckGpsHistory = gpsLocations.filter((g) => g.truckId === primaryTruck?.id);
 
   // Modals
   const [showDispatchModal, setShowDispatchModal] = React.useState(false);
@@ -53,6 +55,7 @@ export function DeliveryPage() {
   const [stopDelivered, setStopDelivered] = React.useState<Record<string, number>>({});
   const [stopEmptyPicked, setStopEmptyPicked] = React.useState<Record<string, number>>({});
   const [signature, setSignature] = React.useState('');
+  const [proofPhotoName, setProofPhotoName] = React.useState('');
   const [stopPayMethod, setStopPayMethod] = React.useState<PaymentMethod>('credit');
   const [stopPayAmount, setStopPayAmount] = React.useState(0);
   const [stopPayRef, setStopPayRef] = React.useState('');
@@ -98,6 +101,7 @@ export function DeliveryPage() {
       deliveredFull: stopDelivered,
       pickedUpEmpty: stopEmptyPicked,
       customerSignature: signature.trim() || 'Signed on Delivery Sheet',
+      proofPhotoName: proofPhotoName || undefined,
       paymentMethod: stopPayMethod,
       paymentAmount: stopPayAmount,
       paymentRef: stopPayRef.trim() || undefined,
@@ -109,6 +113,7 @@ export function DeliveryPage() {
       setStopDelivered({});
       setStopEmptyPicked({});
       setSignature('');
+      setProofPhotoName('');
       setStopPayAmount(0);
       setStopPayRef('');
       setShowStopModal(false);
@@ -174,31 +179,69 @@ export function DeliveryPage() {
         </Alert>
       )}
 
-      {/* Owner Live GPS Map Card */}
+      {/* Owner Live GPS Map Card (Multi-Truck Fleet Selector + Location History) */}
       {canViewGps && primaryTruck && (
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-primary" />
-              Live Truck GPS Map ({primaryTruck.plateNumber} · Tracker {primaryTruck.trackerId})
-            </CardTitle>
-            <CardDescription>
-              Dedicated truck GPS tracker feed. No driver app login required.
-            </CardDescription>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-primary" />
+                  Live Truck GPS Map ({primaryTruck.plateNumber} · Tracker {primaryTruck.trackerId})
+                </CardTitle>
+                <CardDescription>
+                  Multi-truck real-time GPS monitor with route history.
+                </CardDescription>
+              </div>
+              <Select
+                aria-label="Select truck to track"
+                value={selectedTruckId}
+                onChange={(e) => setSelectedTruckId(e.target.value)}
+                className="h-9 w-64 text-xs font-medium"
+              >
+                {trucks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.plateNumber} · {t.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
             <TruckGpsMap
               truck={primaryTruck}
               gpsHistory={truckGpsHistory}
-              activeTrip={activeTrip?.status !== 'reconciled' ? activeTrip : undefined}
+              activeTrip={
+                activeTrip?.truckId === primaryTruck.id && activeTrip?.status !== 'reconciled'
+                  ? activeTrip
+                  : undefined
+              }
               onSimulateMove={() => simulateTruckGpsMove(primaryTruck.id)}
               onSimulateStale={(mins) => setTruckGpsStaleDemo(primaryTruck.id, mins)}
             />
+            {truckGpsHistory.length > 0 && (
+              <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-1.5">
+                <div className="text-xs font-semibold text-foreground">
+                  Recent Location History ({truckGpsHistory.length} pings)
+                </div>
+                <div className="divide-y divide-border/60 text-xs">
+                  {[...truckGpsHistory].reverse().slice(0, 4).map((g) => (
+                    <div key={g.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                      <span className="font-medium text-foreground">{g.headingLabel}</span>
+                      <span className="text-muted-foreground tabular-nums">
+                        {g.lat.toFixed(4)}, {g.lng.toFixed(4)} · {g.speedKph} km/h ·{' '}
+                        {new Date(g.timestamp).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
 
-      {/* Trip Selector */}
+      {/* Trip Selector & Status Lifecycle */}
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="text-sm font-medium text-muted-foreground">Trip Sheet:</span>
         <Select
@@ -214,9 +257,22 @@ export function DeliveryPage() {
           ))}
         </Select>
         {activeTrip && (
-          <Badge variant={activeTrip.status === 'reconciled' ? 'success' : 'info'}>
-            {activeTrip.status.replace('_', ' ').toUpperCase()}
-          </Badge>
+          <Select
+            aria-label="Delivery trip status"
+            value={activeTrip.status}
+            onChange={(e) => {
+              const st = e.target.value as 'pending' | 'dispatched' | 'in_transit' | 'reconciled' | 'cancelled';
+              updateDeliveryStatus(activeTrip.id, st);
+              setNotice({ type: 'success', text: `Trip status updated to ${st.replace('_', ' ').toUpperCase()}.` });
+            }}
+            className="h-9 w-44 text-xs font-medium"
+          >
+            <option value="pending">Pending</option>
+            <option value="dispatched">Dispatched</option>
+            <option value="in_transit">Ongoing (In Transit)</option>
+            <option value="reconciled">Completed</option>
+            <option value="cancelled">Cancelled</option>
+          </Select>
         )}
       </div>
 
@@ -551,6 +607,18 @@ export function DeliveryPage() {
                   onChange={(e) => setStopPayRef(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium block mb-1">
+                Delivery Confirmation Photo (optional)
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setProofPhotoName(e.target.files?.[0]?.name ?? '')}
+                className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-lg file:border file:border-border file:bg-muted/60 file:px-3 file:py-1.5 file:text-xs file:font-medium"
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

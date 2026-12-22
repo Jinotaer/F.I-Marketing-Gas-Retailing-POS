@@ -1,7 +1,7 @@
 import type { PosStateData } from '@/types/pos';
 import { createSeedState } from './seed';
 
-const STORAGE_KEY = 'fi_marketing_pos_v4_state';
+const STORAGE_KEY = 'fi_marketing_pos_v5_0_state';
 
 export function loadPersistedState(): PosStateData {
   if (typeof window !== 'undefined') {
@@ -11,9 +11,15 @@ export function loadPersistedState(): PosStateData {
         const parsed = JSON.parse(raw) as PosStateData;
         if (
           Array.isArray(parsed.products) &&
+          Array.isArray(parsed.cylinderUnits) &&
           Array.isArray(parsed.users) &&
+          Array.isArray(parsed.customRoles) &&
+          Array.isArray(parsed.invitations) &&
+          Array.isArray(parsed.monthlyBudgets) &&
+          Array.isArray(parsed.monthlyTargetPlans) &&
           Array.isArray(parsed.trucks) &&
-          Array.isArray(parsed.callLogs)
+          Array.isArray(parsed.moneyMovements) &&
+          Array.isArray(parsed.purchases)
         ) {
           return parsed;
         }

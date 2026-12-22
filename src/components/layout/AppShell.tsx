@@ -2,31 +2,40 @@ import * as React from 'react';
 import {
   BarChart3,
   Bell,
-  Building2,
-  Cylinder,
+  Box,
+  FolderKanban,
+  LayoutGrid,
   LogOut,
   MapPin,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
+  ReceiptText,
   RefreshCw,
+  Ruler,
   Search,
+  Settings,
   ShieldAlert,
   ShoppingCart,
+  Store,
   Sun,
+  Target,
   TrendingUp,
+  Users,
+  Wallet,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import logoImg from '@/assets/logo.png';
+import type { ModulePermissionKey } from '@/types/pos';
 import { usePosStore } from '@/store/usePosStore';
 import {
-  canRolePerform,
   findReceiptGaps,
   getRoleLabel,
   getSpaceDiagnostics,
-  type PermissionAction,
+  getUserRoleDefinition,
+  hasUserPermission,
 } from '@/lib/domain';
 import { cn, getTodayISO } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -35,39 +44,58 @@ import { Badge } from '@/components/ui/badge';
 export type NavTab =
   | 'dashboard'
   | 'pos'
+  | 'sales'
+  | 'purchases'
+  | 'expenses'
   | 'spaces'
+  | 'units'
+  | 'accounts'
+  | 'reports'
+  | 'targets'
+  | 'budgets'
+  | 'contacts'
+  | 'categories'
+  | 'users'
+  | 'settings'
   | 'delivery'
   | 'calls'
-  | 'b2b'
-  | 'notifications'
-  | 'forecast'
-  | 'security';
+  | 'notifications';
 
-interface NavItem {
+export interface NavItem {
   id: NavTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  permission?: PermissionAction;
+  requiredPerm?: ModulePermissionKey;
+  /** Optional secondary permission that also grants access (e.g. Shift Close vs Users & Roles) */
+  altPerm?: ModulePermissionKey;
 }
 
-const OWNER_NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Sales Dashboard', icon: BarChart3, permission: 'reports:view_owner' },
-  { id: 'spaces', label: 'Full & Empty Spaces', icon: Cylinder, permission: 'spaces:view' },
-  { id: 'delivery', label: 'Truck GPS & Deliveries', icon: MapPin, permission: 'delivery:view' },
-  { id: 'calls', label: 'Customer Calls', icon: Phone, permission: 'calls:manage' },
-  { id: 'b2b', label: 'B2B Billing & Proofs', icon: Building2, permission: 'b2b:view' },
-  { id: 'notifications', label: 'Notifications', icon: Bell },
-  { id: 'forecast', label: 'Sales Forecast', icon: TrendingUp, permission: 'forecast:view' },
-  { id: 'security', label: 'Daily Close & Audit', icon: ShieldAlert, permission: 'shift:open_close' },
-];
-
-const STAFF_NAV_ITEMS: NavItem[] = [
-  { id: 'pos', label: 'POS Checkout', icon: ShoppingCart },
-  { id: 'spaces', label: 'Stock & Requests', icon: Cylinder },
-  { id: 'delivery', label: 'Truck Sheet', icon: MapPin },
-  { id: 'calls', label: 'Calls', icon: Phone },
-  { id: 'notifications', label: 'Notices', icon: Bell },
-  { id: 'security', label: 'Shift Close', icon: ShieldAlert },
+// Unified RBAC-driven sidebar navigation for BOTH Admin/Owner and Staff accounts
+export const UNIFIED_NAV_ITEMS: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid, requiredPerm: 'dashboard:view' },
+  { id: 'pos', label: 'POS Mode', icon: Store, requiredPerm: 'pos:open' },
+  { id: 'sales', label: 'Sales', icon: TrendingUp, requiredPerm: 'sales:view' },
+  { id: 'delivery', label: 'Truck GPS & Deliveries', icon: MapPin, requiredPerm: 'delivery:view' },
+  { id: 'purchases', label: 'Purchases', icon: ShoppingCart, requiredPerm: 'purchases:view' },
+  { id: 'expenses', label: 'Expenses', icon: ReceiptText, requiredPerm: 'expenses:view' },
+  { id: 'spaces', label: 'Products & Inventory', icon: Box, requiredPerm: 'inventory:view' },
+  { id: 'units', label: 'Custom Units', icon: Ruler, requiredPerm: 'units:view' },
+  { id: 'accounts', label: 'Money Accounts', icon: Wallet, requiredPerm: 'accounts:view' },
+  { id: 'reports', label: 'Reports', icon: BarChart3, requiredPerm: 'reports:view' },
+  { id: 'targets', label: 'Targets', icon: Target, requiredPerm: 'targets:view' },
+  { id: 'budgets', label: 'Budgets', icon: Wallet, requiredPerm: 'budgets:view' },
+  { id: 'contacts', label: 'Contacts', icon: Users, requiredPerm: 'contacts:view' },
+  { id: 'categories', label: 'Business Categories', icon: FolderKanban, requiredPerm: 'categories:view' },
+  { id: 'calls', label: 'Customer Calls', icon: Phone, requiredPerm: 'calls:manage' },
+  { id: 'notifications', label: 'Notices', icon: Bell, requiredPerm: 'notifications:view' },
+  {
+    id: 'users',
+    label: 'Users & Roles',
+    icon: Users,
+    requiredPerm: 'users:manage',
+    altPerm: 'shift:manage',
+  },
+  { id: 'settings', label: 'Settings', icon: Settings, requiredPerm: 'settings:manage' },
 ];
 
 interface AppShellProps {
@@ -79,6 +107,7 @@ interface AppShellProps {
 export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   const {
     currentUser,
+    customRoles,
     logout,
     products,
     payments,
@@ -134,10 +163,13 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
 
   if (!currentUser) return null;
 
-  const isOwner = currentUser.role === 'owner';
   const today = getTodayISO();
   const isTodayLocked = Boolean(dailyLocks[today]);
   const openShift = shifts.find((s) => s.status === 'open');
+  const canManageUsers = hasUserPermission(currentUser, customRoles, 'users:manage');
+  const canUsePos = hasUserPermission(currentUser, customRoles, 'pos:open');
+  const roleDef = getUserRoleDefinition(currentUser, customRoles);
+  const displayRoleName = roleDef?.name ?? getRoleLabel(currentUser.role);
 
   const spaceAlerts = products
     .filter((p) => p.status === 'active')
@@ -160,128 +192,37 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
     .slice(0, 2)
     .toUpperCase();
 
-  // STAFF MANAGER ANDROID TOUCH POS SURFACE
-  if (!isOwner) {
-    return (
-      <div className="h-screen overflow-hidden flex flex-col bg-background text-foreground">
-        <header className="no-print shrink-0 border-b border-border bg-card px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white border border-border p-0.5 overflow-hidden">
-              <img src={logoImg} alt="F.I Marketing" className="h-full w-full rounded-full object-cover" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-primary dark:text-foreground leading-tight">
-                F.I Marketing POS
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                Staff Manager: {currentUser.name}
-              </div>
-            </div>
-          </div>
-
-          {/* Touch-Friendly Primary Nav Pills */}
-          <nav className="flex flex-wrap items-center gap-1.5" aria-label="Staff POS navigation">
-            {STAFF_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              const badge =
-                item.id === 'notifications'
-                  ? unreadNotifs
-                  : item.id === 'calls'
-                  ? missedCalls
-                  : 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectTab(item.id)}
-                  className={cn(
-                    'inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors',
-                    active
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-muted/60 text-foreground hover:bg-accent hover:text-accent-foreground'
-                  )}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{item.label}</span>
-                  {badge > 0 && (
-                    <span className="rounded-full bg-amber-500 text-white px-1.5 py-0.2 text-[10px] font-bold">
-                      {badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Right: Online/Offline Sync Toggle + Theme + Sign Out */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setOnlineStatus(!isOnline)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
-                isOnline
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
-              )}
-              title="Toggle offline simulation mode"
-            >
-              {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-              {isOnline ? 'Online' : 'Offline Mode'}
-            </button>
-
-            {offlineQueue.length > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!isOnline}
-                onClick={() => syncOfflineQueue()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Sync ({offlineQueue.length})
-              </Button>
-            )}
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setDarkMode((d) => !d)}
-              className="h-8 w-8 text-muted-foreground"
-              aria-label="Toggle theme"
-            >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </Button>
-
-            <Button variant="outline" size="sm" onClick={logout}>
-              <LogOut className="h-3.5 w-3.5" />
-              Switch Account
-            </Button>
-          </div>
-        </header>
-
-        <main className="flex-1 overflow-y-auto p-5">
-          <div className="mx-auto max-w-[1440px]">{children}</div>
-        </main>
-      </div>
+  const visibleNav = UNIFIED_NAV_ITEMS.filter((item) => {
+    const hasPrimary =
+      !item.requiredPerm || hasUserPermission(currentUser, customRoles, item.requiredPerm);
+    const hasAlt = Boolean(
+      item.altPerm && hasUserPermission(currentUser, customRoles, item.altPerm)
     );
-  }
-
-  // OWNER WEB DASHBOARD SURFACE (Fixed Icon-Rail Sidebar)
-  const visibleNav = OWNER_NAV_ITEMS.filter(
-    (item) =>
-      (!item.permission || canRolePerform(currentUser.role, item.permission)) &&
-      item.label.toLowerCase().includes(navQuery.trim().toLowerCase())
-  );
+    if (!hasPrimary && !hasAlt) return false;
+    // Keep Calls & Notices inside Contacts/Settings for Owner unless searching, or show for Staff
+    if (
+      canManageUsers &&
+      (item.id === 'calls' || item.id === 'notifications') &&
+      !navQuery.trim()
+    ) {
+      return false;
+    }
+    const label = item.id === 'users' && !canManageUsers ? 'Shift Close' : item.label;
+    return label.toLowerCase().includes(navQuery.trim().toLowerCase());
+  });
 
   const handleExpandSearch = () => {
     setCollapsed(false);
     window.setTimeout(() => searchRef.current?.focus(), 50);
   };
 
+  const activeNavLabel = (() => {
+    if (activeTab === 'users' && !canManageUsers) return 'Shift Close';
+    return UNIFIED_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Dashboard';
+  })();
+
   return (
     <div className="h-screen overflow-hidden flex bg-background text-foreground">
-      {/* Fixed Collapsible Sidebar */}
       <aside
         className={cn(
           'no-print h-screen shrink-0 border-r border-border bg-[hsl(var(--sidebar))] flex flex-col transition-[width] duration-150 ease-out',
@@ -310,7 +251,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 F.I Marketing
               </div>
               <div className="text-[11px] font-medium text-muted-foreground truncate">
-                Owner Web Dashboard
+                Gas Retailing POS
               </div>
             </div>
           )}
@@ -349,24 +290,25 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
           )}
         </div>
 
-        {/* Flat Navigation */}
+        {/* Unified RBAC-Filtered Sidebar Navigation */}
         <nav
-          className={cn('flex-1 overflow-y-auto py-1 space-y-1', collapsed ? 'px-2' : 'px-3')}
-          aria-label="Owner navigation"
+          className={cn('flex-1 overflow-y-auto py-1 space-y-0.5', collapsed ? 'px-2' : 'px-3')}
+          aria-label="Workspace navigation"
         >
           {visibleNav.map((item) => {
-            const Icon = item.icon;
+            const Icon = item.id === 'users' && !canManageUsers ? ShieldAlert : item.icon;
+            const label = item.id === 'users' && !canManageUsers ? 'Shift Close' : item.label;
             const active = activeTab === item.id;
             const badgeCount =
               item.id === 'spaces'
                 ? spaceAlerts + pendingAdjustments
-                : item.id === 'b2b'
-                ? pendingProofs
+                : item.id === 'contacts'
+                ? pendingProofs + missedCalls
                 : item.id === 'calls'
                 ? missedCalls
-                : item.id === 'notifications'
+                : item.id === 'notifications' || item.id === 'settings'
                 ? unreadNotifs
-                : item.id === 'security'
+                : item.id === 'users' && canManageUsers
                 ? receiptGaps
                 : 0;
 
@@ -376,8 +318,8 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                   <button
                     type="button"
                     onClick={() => onSelectTab(item.id)}
-                    title={badgeCount > 0 ? `${item.label} (${badgeCount})` : item.label}
-                    aria-label={item.label}
+                    title={badgeCount > 0 ? `${label} (${badgeCount})` : label}
+                    aria-label={label}
                     className={cn(
                       'relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150',
                       active
@@ -400,23 +342,23 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 type="button"
                 onClick={() => onSelectTab(item.id)}
                 className={cn(
-                  'w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-[14px] transition-colors duration-150',
+                  'w-full flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[13.5px] transition-colors duration-150',
                   active
                     ? 'bg-accent text-accent-foreground font-medium'
-                    : 'text-foreground/90 font-normal hover:bg-accent/60 hover:text-accent-foreground'
+                    : 'text-foreground/85 hover:bg-accent/60 hover:text-accent-foreground font-normal'
                 )}
               >
-                <span className="flex items-center gap-3 min-w-0">
+                <span className="flex items-center gap-2.5 min-w-0">
                   <Icon
                     className={cn(
-                      'h-[18px] w-[18px] shrink-0',
-                      active ? 'text-primary' : 'text-foreground/75'
+                      'h-[17px] w-[17px] shrink-0',
+                      active ? 'text-primary dark:text-foreground' : 'text-muted-foreground'
                     )}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{label}</span>
                 </span>
                 {badgeCount > 0 && (
-                  <span className="rounded-full border border-[#06B2BC]/60 bg-[#06B2BC]/10 px-2 py-0.5 text-[11px] font-medium text-[#066D74] dark:text-[#4ADCE5]">
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#06B2BC]/15 px-1.5 text-[11px] font-semibold text-[#0684C6] dark:text-[#06B2BC] tabular-nums">
                     {badgeCount}
                   </span>
                 )}
@@ -425,15 +367,14 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
           })}
         </nav>
 
-        {/* Bottom Account Footer */}
-        <div className={cn('border-t border-border/70', collapsed ? 'p-2' : 'p-3')}>
+        {/* User Profile Footer */}
+        <div className="border-t border-border p-3">
           {collapsed ? (
-            <div className="flex justify-center">
+            <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
                 onClick={logout}
-                title={`${currentUser.name} (${getRoleLabel(currentUser.role)}) — Click to switch account`}
-                aria-label="Sign out"
+                title={`${currentUser.name} (${displayRoleName}) — Sign out`}
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card text-xs font-semibold text-foreground hover:bg-accent"
               >
                 {initials}
@@ -448,7 +389,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate">{currentUser.name}</div>
                   <div className="text-[11px] text-muted-foreground truncate">
-                    {getRoleLabel(currentUser.role)}
+                    {displayRoleName}
                   </div>
                 </div>
               </div>
@@ -490,9 +431,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
             <div className="flex items-center gap-2 text-sm min-w-0">
               <span className="font-medium truncate">F.I Marketing</span>
               <span className="text-muted-foreground">/</span>
-              <span className="text-muted-foreground truncate">
-                {OWNER_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Dashboard'}
-              </span>
+              <span className="text-muted-foreground truncate">{activeNavLabel}</span>
             </div>
 
             <Badge variant={openShift ? 'success' : 'warning'} className="hidden sm:inline-flex">
@@ -509,10 +448,45 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            {canUsePos && activeTab === 'pos' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setOnlineStatus(!isOnline)}
+                  className={cn(
+                    'hidden md:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                    isOnline
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                  )}
+                >
+                  {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+                  {isOnline ? 'Online' : 'Offline'}
+                </button>
+                {offlineQueue.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!isOnline}
+                    onClick={() => syncOfflineQueue()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Sync ({offlineQueue.length})
+                  </Button>
+                )}
+              </>
+            )}
+
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => onSelectTab('notifications')}
+              onClick={() =>
+                onSelectTab(
+                  hasUserPermission(currentUser, customRoles, 'settings:manage')
+                    ? 'settings'
+                    : 'notifications'
+                )
+              }
               className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
               aria-label="View notifications"
               title="Notifications"
